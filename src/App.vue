@@ -1235,8 +1235,8 @@ function handlePaperClick() {
   }
 }
 
-function applyMaterial(item: ShenlunMaterial, asNewArticle: boolean) {
-  if (asNewArticle) {
+function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new') {
+  if (mode === 'new') {
     const prevSnapshot = doc.value
     const prevNum = currentIndex.value + 1
     articles.value.push({
@@ -1256,9 +1256,20 @@ function applyMaterial(item: ShenlunMaterial, asNewArticle: boolean) {
     })
     return
   }
+  if (mode === 'append') {
+    const existing = currentText.value.replace(/\s+$/, '')
+    currentText.value = existing ? `${existing}\n${item.content}` : item.content
+    activeRightTab.value = 'content'
+    if (window.innerWidth > 768) {
+      nextTick(() => textareaRef.value?.focus({ preventScroll: true }))
+    }
+    return
+  }
   currentText.value = item.content
   activeRightTab.value = 'content'
-  nextTick(() => textareaRef.value?.focus({ preventScroll: true }))
+  if (window.innerWidth > 768) {
+    nextTick(() => textareaRef.value?.focus({ preventScroll: true }))
+  }
 }
 
 function selectLeftTool(id: LeftTool) {
@@ -2127,6 +2138,17 @@ onBeforeUnmount(() => {
                 </p>
                 <p class="print-callout-sub">10 个连续方格实测宽 76 mm</p>
               </div>
+
+              <a
+                href="https://xhslink.com/o/7Z7XhlXDZ28"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="xhs-feedback-link"
+              >
+                <span class="xhs-logo-badge" aria-hidden="true">小红书</span>
+                <span class="xhs-feedback-text">意见反馈 · 联系作者</span>
+                <ArrowUpRight :size="14" class="xhs-feedback-arrow" />
+              </a>
             </template>
           </div>
         </transition>
@@ -2660,7 +2682,7 @@ onBeforeUnmount(() => {
         <template v-else-if="activeRightTab === 'library'">
           <header class="panel-head">
             <div class="head-meta">
-              <p class="panel-hint">精选考公时评、金句与规范词，一键入帖</p>
+              <p class="panel-hint">人民日报时评精选 · 共 {{ filteredMaterials.length }} 篇</p>
             </div>
           </header>
 
@@ -2688,22 +2710,29 @@ onBeforeUnmount(() => {
                 <span class="material-tag">{{ item.tag }}</span>
               </div>
               <p class="material-preview">{{ item.content.replace(/　+/g, '').slice(0, 56) }}…</p>
-              <div class="material-foot">
+              <div class="material-foot is-tri">
                 <span class="material-words">{{ item.wordHint }}</span>
-                <div class="material-btns">
+                <div class="material-btns is-tri">
                   <button
                     type="button"
                     class="mat-btn"
-                    @click="applyMaterial(item, false)"
+                    @click="applyMaterial(item, 'replace')"
                   >
-                    填入本篇
+                    覆盖本页
+                  </button>
+                  <button
+                    type="button"
+                    class="mat-btn"
+                    @click="applyMaterial(item, 'append')"
+                  >
+                    续接文末
                   </button>
                   <button
                     type="button"
                     class="mat-btn is-primary"
-                    @click="applyMaterial(item, true)"
+                    @click="applyMaterial(item, 'new')"
                   >
-                    新开一篇
+                    新开一页
                   </button>
                 </div>
               </div>

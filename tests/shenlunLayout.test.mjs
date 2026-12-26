@@ -15,7 +15,7 @@ test('empty input produces 0 slots and 6 count markers', () => {
   assert.equal(res.markers.length, 6)
   assert.deepEqual(
     res.markers.map((m) => m.label),
-    ['100字', '200字', '300字', '400字', '500字', '600字'],
+    ['100', '200', '300', '400', '500', '600'],
   )
 })
 
@@ -23,7 +23,7 @@ test('essay continuation page shifts markers to 700..1200', () => {
   const res = layoutShenlun('', 600)
   assert.deepEqual(
     res.markers.map((m) => m.label),
-    ['700字', '800字', '900字', '1000字', '1100字', '1200字'],
+    ['700', '800', '900', '1000', '1100', '1200'],
   )
 })
 
@@ -60,9 +60,9 @@ test('long article auto-paginates across multiple pages with continuous markers'
   const res = layoutShenlunArticle(text)
   assert.equal(res.pages.length, 3)
   assert.equal(res.totalUsedCells, 1350)
-  assert.equal(res.pages[0].markers[5].label, '600字')
-  assert.equal(res.pages[1].markers[5].label, '1200字')
-  assert.equal(res.pages[2].markers[5].label, '1800字')
+  assert.equal(res.pages[0].markers[5].label, '600')
+  assert.equal(res.pages[1].markers[5].label, '1200')
+  assert.equal(res.pages[2].markers[5].label, '1800')
   assert.equal(res.pages[2].slots.length, 150)
 })
 
@@ -70,8 +70,8 @@ test('extraBlankPages appends blank continuation sheets after content', () => {
   const res = layoutShenlunArticle('申论练习', 1)
   assert.equal(res.pages.length, 2)
   assert.equal(res.pages[1].slots.length, 0)
-  assert.equal(res.pages[1].markers[0].label, '700字')
-  assert.equal(res.pages[1].markers[5].label, '1200字')
+  assert.equal(res.pages[1].markers[0].label, '700')
+  assert.equal(res.pages[1].markers[5].label, '1200')
 })
 
 test('deleting middle page of multi-page article removes only that page text', () => {

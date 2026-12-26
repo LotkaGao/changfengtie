@@ -241,7 +241,7 @@ const GRID = buildBaseGrid()
 
 export function buildMarkers(startOffset = 0): CountMarker[] {
   return GRID.markerPositions.map((m) => ({
-    label: `${startOffset + m.rowEndCount}字`,
+    label: `${startOffset + m.rowEndCount}`,
     x: m.x,
     y: m.y,
   }))

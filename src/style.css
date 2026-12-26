@@ -462,6 +462,58 @@ body,
   color: rgba(143, 52, 41, 0.72);
 }
 
+/* 导出面板底部小红书意见反馈入口 */
+.xhs-feedback-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: #faf9f6;
+  color: var(--ink);
+  text-decoration: none;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.16s ease;
+}
+
+.xhs-feedback-link:hover {
+  background: #ffffff;
+  border-color: rgba(255, 36, 66, 0.35);
+}
+
+.xhs-logo-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: #ff2442;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
+.xhs-feedback-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink);
+}
+
+.xhs-feedback-arrow {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.xhs-feedback-link:hover .xhs-feedback-arrow {
+  color: #ff2442;
+}
+
 .subpanel-loading {
   font-size: 11px;
   font-weight: 400;
@@ -2227,6 +2279,24 @@ body,
 .add-portal-btns .mat-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.material-foot.is-tri {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.material-btns.is-tri {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.material-btns.is-tri .mat-btn {
+  padding: 5px 4px;
+  text-align: center;
+  white-space: nowrap;
 }
 
 /* 删页撤回轻提示胶囊 */
