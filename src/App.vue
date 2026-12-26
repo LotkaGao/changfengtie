@@ -5,7 +5,8 @@ import {
   Droplets,
   Printer,
   Download,
-  Sparkles,
+  BookmarkPlus,
+  Check,
   Eraser,
   IndentIncrease,
   Plus,
@@ -25,7 +26,6 @@ import {
 import {
   GRID_THEMES,
   layoutShenlunArticle,
-  SAMPLE_SHENLUN_TEXT,
   SHENLUN,
   type GridTheme,
   type PageMode,
@@ -53,10 +53,11 @@ import { PORTAL_COLORS, SHIZHENG_PORTALS, type PortalItem } from './data/portals
 import PdfWorker from './core/pdf.worker?worker'
 
 type LeftTool = 'font' | 'ink' | 'export'
-type RightTab = 'content' | 'library' | 'portals'
+type RightTab = 'content' | 'drafts' | 'library' | 'portals'
 type DrawDir = 'none' | 'right' | 'left'
 
 const DRAFT_STORAGE_KEY = 'shenlun.v1.draft'
+const SAVED_DRAFTS_STORAGE_KEY = 'shenlun.v1.savedDrafts'
 const HINTS_STORAGE_KEY = 'shenlun.v1.hints'
 const PORTALS_STORAGE_KEY = 'shenlun.v1.portals'
 const FONT_ORDER_STORAGE_KEY = 'shenlun.v1.fontOrder'
@@ -67,6 +68,39 @@ interface ArticleItem {
   id: number
   text: string
   extraBlankPages: number
+}
+
+interface SavedDraftItem {
+  id: string
+  title: string
+  preview: string
+  articles: ArticleItem[]
+  currentIndex: number
+  font: FontId
+  ink: number
+  gridTheme: GridTheme
+  pageCount: number
+  charCount: number
+  savedAt: number
+}
+
+function loadSavedDraftList(): SavedDraftItem[] {
+  try {
+    const raw = localStorage.getItem(SAVED_DRAFTS_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (item): item is SavedDraftItem =>
+        Boolean(item) &&
+        typeof item.id === 'string' &&
+        typeof item.title === 'string' &&
+        Array.isArray(item.articles) &&
+        item.articles.length > 0,
+    )
+  } catch {
+    return []
+  }
 }
 
 interface SheetView {
@@ -198,6 +232,10 @@ const customFonts = ref<FontOption[]>([])
 const fontOrder = ref<string[]>(loadSavedStringArray(FONT_ORDER_STORAGE_KEY))
 const hiddenBuiltInFonts = ref<string[]>(loadSavedStringArray(FONT_HIDDEN_STORAGE_KEY))
 const revealedFontId = ref<FontId | null>(null)
+const savedDrafts = ref<SavedDraftItem[]>(loadSavedDraftList())
+const revealedDraftId = ref<string | null>(null)
+const draftSavedFeedback = ref(false)
+let draftFeedbackTimer: ReturnType<typeof setTimeout> | null = null
 const draggingFontId = ref<FontId | null>(null)
 const fontUploadError = ref('')
 const fontUploading = ref(false)
@@ -1296,9 +1334,105 @@ function collapseToPaper() {
   activeLeftTool.value = null
 }
 
-function fillSample() {
-  currentText.value = SAMPLE_SHENLUN_TEXT
-  nextTick(() => textareaRef.value?.focus())
+const hasAnyTextToSave = computed(() => articles.value.some((a) => a.text.trim().length > 0))
+
+function persistSavedDrafts() {
+  try {
+    localStorage.setItem(SAVED_DRAFTS_STORAGE_KEY, JSON.stringify(savedDrafts.value))
+  } catch {
+    // 忽略本地存储空间限制
+  }
+}
+
+function formatDraftTime(ts: number): string {
+  const d = new Date(ts)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
+
+function saveCurrentToDrafts() {
+  if (!hasAnyTextToSave.value) return
+  const firstNonEmpty = articles.value.find((a) => a.text.trim().length > 0)?.text ?? ''
+  const compact = firstNonEmpty.replace(/[\s\u3000]+/g, ' ').trim()
+  const title = compact.slice(0, 16) + (compact.length > 16 ? '…' : '') || '未命名草稿'
+  const preview = compact.slice(0, 64) + (compact.length > 64 ? '…' : '')
+  const charCount = articles.value.reduce(
+    (sum, a) => sum + a.text.replace(/[\s\u3000]+/g, '').length,
+    0,
+  )
+  const snapshot: SavedDraftItem = {
+    id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title,
+    preview,
+    articles: articles.value.map((a) => ({
+      id: a.id,
+      text: a.text,
+      extraBlankPages: a.extraBlankPages,
+    })),
+    currentIndex: currentIndex.value,
+    font: currentFont.value,
+    ink: ink.value,
+    gridTheme: gridTheme.value,
+    pageCount: totalPages.value,
+    charCount,
+    savedAt: Date.now(),
+  }
+  savedDrafts.value = [snapshot, ...savedDrafts.value].slice(0, 50)
+  persistSavedDrafts()
+  draftSavedFeedback.value = true
+  if (draftFeedbackTimer) clearTimeout(draftFeedbackTimer)
+  draftFeedbackTimer = setTimeout(() => {
+    draftSavedFeedback.value = false
+    draftFeedbackTimer = null
+  }, 1800)
+}
+
+function loadSavedDraftItem(item: SavedDraftItem) {
+  if (revealedDraftId.value === item.id) {
+    revealedDraftId.value = null
+    return
+  }
+  const cloned = item.articles.map((a, idx) => ({
+    id: idx + 1,
+    text: a.text,
+    extraBlankPages: a.extraBlankPages,
+  }))
+  nextArticleId = cloned.length + 1
+  articles.value = cloned
+  currentIndex.value = Math.min(Math.max(0, item.currentIndex), Math.max(0, cloned.length - 1))
+  if (allFonts.value.some((f) => f.id === item.font)) {
+    currentFont.value = item.font
+  }
+  ink.value = item.ink
+  gridTheme.value = item.gridTheme
+  activeRightTab.value = 'content'
+}
+
+function removeSavedDraft(id: string) {
+  savedDrafts.value = savedDrafts.value.filter((d) => d.id !== id)
+  if (revealedDraftId.value === id) revealedDraftId.value = null
+  persistSavedDrafts()
+}
+
+let rowSwipeX = 0
+let rowSwipeY = 0
+
+function handleRowTouchStart(e: TouchEvent) {
+  if (e.touches.length !== 1) return
+  rowSwipeX = e.touches[0].clientX
+  rowSwipeY = e.touches[0].clientY
+}
+
+function handleRowTouchEnd(e: TouchEvent, onReveal: () => void, onHide: () => void) {
+  if (e.changedTouches.length !== 1) return
+  const dx = e.changedTouches[0].clientX - rowSwipeX
+  const dy = e.changedTouches[0].clientY - rowSwipeY
+  if (Math.abs(dx) < 28 || Math.abs(dx) < Math.abs(dy) * 1.15) return
+  if (dx < 0) onReveal()
+  else onHide()
 }
 
 function formatParagraphs(text: string): string {
@@ -1470,6 +1604,7 @@ onBeforeUnmount(() => {
   if (wheelResetTimer) clearTimeout(wheelResetTimer)
   if (saveDraftTimer) clearTimeout(saveDraftTimer)
   if (undoToastTimer) clearTimeout(undoToastTimer)
+  if (draftFeedbackTimer) clearTimeout(draftFeedbackTimer)
 })
 </script>
 
@@ -1709,6 +1844,18 @@ onBeforeUnmount(() => {
                   @drop.prevent
                   @dragend="handleFontDragEnd"
                   @mouseleave="revealedFontId = null"
+                  @touchstart.passive="handleRowTouchStart"
+                  @touchend.passive="
+                    handleRowTouchEnd(
+                      $event,
+                      () => {
+                        if (allFonts.length > 1) revealedFontId = f.id
+                      },
+                      () => {
+                        if (revealedFontId === f.id) revealedFontId = null
+                      },
+                    )
+                  "
                 >
                   <button
                     v-if="allFonts.length > 1"
@@ -1724,7 +1871,7 @@ onBeforeUnmount(() => {
                     type="button"
                     class="font-option"
                     :class="{ 'is-selected': currentFont === f.id }"
-                    @click="chooseFont(f.id)"
+                    @click="revealedFontId === f.id ? (revealedFontId = null) : chooseFont(f.id)"
                   >
                     <div class="font-option-body">
                       <div class="font-option-main">
@@ -2262,6 +2409,16 @@ onBeforeUnmount(() => {
           <button
             type="button"
             role="tab"
+            :aria-selected="activeRightTab === 'drafts'"
+            class="right-tab"
+            :class="{ 'is-active': activeRightTab === 'drafts' }"
+            @click="activeRightTab = 'drafts'"
+          >
+            <span>草稿</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             :aria-selected="activeRightTab === 'library'"
             class="right-tab"
             :class="{ 'is-active': activeRightTab === 'library' }"
@@ -2334,9 +2491,16 @@ onBeforeUnmount(() => {
           <p v-else-if="fontError" class="status-warn">{{ fontError }}</p>
 
           <div class="content-actions">
-            <button type="button" class="chip-btn" @click="fillSample">
-              <Sparkles :size="14" />
-              <span>填入申论示例</span>
+            <button
+              type="button"
+              class="chip-btn"
+              :class="{ 'is-saved': draftSavedFeedback }"
+              :disabled="!hasAnyTextToSave"
+              @click="saveCurrentToDrafts"
+            >
+              <Check v-if="draftSavedFeedback" :size="14" />
+              <BookmarkPlus v-else :size="14" />
+              <span>{{ draftSavedFeedback ? '已存入草稿' : '存入草稿' }}</span>
             </button>
             <button
               type="button"
@@ -2356,6 +2520,77 @@ onBeforeUnmount(() => {
               <Eraser :size="14" />
               <span>清空</span>
             </button>
+          </div>
+        </template>
+
+        <!-- 书签 2：草稿（用户主动保存的字帖草稿库，支持载入与滑动/悬停删除） -->
+        <template v-else-if="activeRightTab === 'drafts'">
+          <header class="panel-head">
+            <div class="head-meta">
+              <p class="panel-hint">本地保存的字帖草稿，点击即可载入</p>
+            </div>
+            <span v-if="savedDrafts.length" class="cell-badge">共 {{ savedDrafts.length }} 份</span>
+          </header>
+
+          <div v-if="savedDrafts.length === 0" class="draft-empty">
+            <BookmarkPlus :size="26" :stroke-width="1.5" class="draft-empty-icon" />
+            <p class="draft-empty-title">暂无已存草稿</p>
+            <p class="draft-empty-sub">在「文稿」页底部点击「存入草稿」，即可随时保存字帖进度</p>
+          </div>
+
+          <div v-else class="draft-list">
+            <div
+              v-for="item in savedDrafts"
+              :key="item.id"
+              class="draft-row"
+              :class="{ 'is-revealed': revealedDraftId === item.id }"
+              @mouseleave="revealedDraftId = null"
+              @touchstart.passive="handleRowTouchStart"
+              @touchend.passive="
+                handleRowTouchEnd(
+                  $event,
+                  () => {
+                    revealedDraftId = item.id
+                  },
+                  () => {
+                    if (revealedDraftId === item.id) revealedDraftId = null
+                  },
+                )
+              "
+            >
+              <button
+                type="button"
+                class="draft-del-under"
+                aria-label="删除草稿"
+                @click.stop="removeSavedDraft(item.id)"
+              >
+                <Trash2 :size="16" />
+              </button>
+
+              <article class="draft-card" @click="loadSavedDraftItem(item)">
+                <div class="draft-card-main">
+                  <div class="draft-top">
+                    <span class="draft-title">{{ item.title }}</span>
+                    <span class="draft-time">{{ formatDraftTime(item.savedAt) }}</span>
+                  </div>
+                  <p class="draft-preview">{{ item.preview }}</p>
+                  <div class="draft-foot">
+                    <span class="draft-meta">{{ item.pageCount }} 页 · {{ item.charCount }} 字</span>
+                    <button
+                      type="button"
+                      class="mat-btn is-primary"
+                      @click.stop="loadSavedDraftItem(item)"
+                    >
+                      载入字帖
+                    </button>
+                  </div>
+                </div>
+                <div
+                  class="draft-tail"
+                  @mouseenter="revealedDraftId = item.id"
+                />
+              </article>
+            </div>
           </div>
         </template>
 
@@ -2447,6 +2682,18 @@ onBeforeUnmount(() => {
                 class="portal-row"
                 :class="{ 'is-revealed': revealedPortalId === site.id }"
                 @mouseleave="revealedPortalId = null"
+                @touchstart.passive="handleRowTouchStart"
+                @touchend.passive="
+                  handleRowTouchEnd(
+                    $event,
+                    () => {
+                      revealedPortalId = site.id
+                    },
+                    () => {
+                      if (revealedPortalId === site.id) revealedPortalId = null
+                    },
+                  )
+                "
               >
                 <!-- 底层红色删除按钮（平时右缘仅露 4px 红色竖条） -->
                 <button
@@ -2458,12 +2705,16 @@ onBeforeUnmount(() => {
                   <Trash2 :size="16" />
                 </button>
 
-                <!-- 前景卡片（鼠标移至尾部热区时向左滑出露出删除按钮） -->
+                <!-- 前景卡片（鼠标移至尾部热区或手机左滑时向左滑出露出删除按钮） -->
                 <a
                   :href="site.url"
                   target="_blank"
                   rel="noopener noreferrer"
                   class="portal-card"
+                  @click="
+                    revealedPortalId === site.id &&
+                      ($event.preventDefault(), (revealedPortalId = null))
+                  "
                 >
                   <button
                     type="button"
