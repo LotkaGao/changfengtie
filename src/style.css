@@ -2357,7 +2357,31 @@ body,
 
 /* 手机端与小屏平板完整适配（<= 768px） */
 @media (max-width: 768px) {
+  /* 锁死最外层视口：禁止纸张外缩放与整页橡皮筋拖动，保证底部工具栏绝对固定 */
+  html,
+  body,
+  #app {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: none;
+  }
+
+  .stage {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: none;
+  }
+
   .corner-brand {
+    position: absolute;
     top: calc(10px + env(safe-area-inset-top));
     left: 14px;
     gap: 8px;
@@ -2379,7 +2403,7 @@ body,
   }
 
   .mobile-top-status {
-    position: fixed;
+    position: absolute;
     top: calc(11px + env(safe-area-inset-top));
     right: 14px;
     z-index: 30;
@@ -2451,40 +2475,48 @@ body,
     transform: translate3d(0, 42vh, 0);
   }
 
-  /* 工作区纸张完全居中，上下预留顶栏与底部导航栏空间 */
+  /* 工作区纸张完全居中，左右恰好留出 28px 边缘热区，使「纸张 + 左右热区」填满手机宽度 */
   .paper-stage {
-    padding: calc(50px + env(safe-area-inset-top)) 30px calc(74px + env(safe-area-inset-bottom));
+    padding: calc(48px + env(safe-area-inset-top)) 28px calc(72px + env(safe-area-inset-bottom));
+    touch-action: none;
   }
 
   .stage.is-started .paper-stage,
   .stage.is-started.is-sub-open .paper-stage {
-    --side-used: 60px;
+    --side-used: 56px;
     transform: translate3d(0, 0, 0);
   }
 
   .paper-stack {
     --base-h: min(
-      calc(100dvh - 132px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
-      calc((100vw - 64px) * 297 / 210)
+      calc(100dvh - 130px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
+      calc((100vw - 56px) * 297 / 210)
     );
   }
 
-  /* 纸张左右边缘条调窄以适配手机屏幕并保持常显可点 */
+  /* 纸张左右边缘热区严格贴在纸张外侧（28px），绝不侵入纸面 */
   .edge-strip {
-    width: 24px;
-    opacity: 0.72;
+    width: 28px;
+    opacity: 0.78;
   }
 
   .edge-left {
-    left: -26px;
+    right: 100%;
+    left: auto;
   }
 
   .edge-right {
-    right: -26px;
+    left: 100%;
+    right: auto;
+  }
+
+  .edge-left .edge-hit,
+  .edge-right .edge-hit {
+    padding: 0;
   }
 
   .edge-xu {
-    font-size: 12px;
+    font-size: 13px;
   }
 
   /* 字体加载胶囊避开顶部品牌栏 */
@@ -2497,7 +2529,7 @@ body,
 
   /* 左侧栏在移动端转为底部弹层容器，隐藏桌面竖栏与缩放胶囊 */
   .left-rail {
-    position: fixed;
+    position: absolute;
     inset: 0;
     width: auto;
     padding: 0;
@@ -2524,15 +2556,17 @@ body,
   }
 
   .left-subpanel {
-    position: fixed;
+    position: absolute;
     left: 10px;
     right: 10px;
     top: auto;
     bottom: calc(70px + env(safe-area-inset-bottom));
     transform: none;
     width: auto;
-    max-height: min(66dvh, 500px);
+    max-height: min(66%, 500px);
     overflow-y: auto;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
     border-radius: 18px;
     padding: 16px;
     pointer-events: auto;
@@ -2540,7 +2574,8 @@ body,
   }
 
   .font-list {
-    max-height: min(38dvh, 260px);
+    max-height: min(38vh, 260px);
+    touch-action: pan-y;
   }
 
   .pop-left-enter-from,
@@ -2551,13 +2586,13 @@ body,
 
   /* 右侧文稿/拾萃/时评面板转为移动端底部抽屉 */
   .right-panel {
-    position: fixed;
+    position: absolute;
     left: 10px;
     right: 10px;
     top: auto;
     bottom: calc(70px + env(safe-area-inset-bottom));
     width: auto;
-    height: min(70dvh, 540px);
+    height: min(70%, 540px);
     padding: 0;
     z-index: 36;
     opacity: 0;
@@ -2583,7 +2618,15 @@ body,
     padding: 12px 14px 14px;
     gap: 12px;
     overflow: hidden;
+    touch-action: pan-y;
     box-shadow: 0 -4px 28px rgba(24, 24, 27, 0.14);
+  }
+
+  .panel-body textarea,
+  .library-list,
+  .portal-list {
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
   }
 
   .right-tabs {
@@ -2633,27 +2676,27 @@ body,
 
   .mobile-sheet-backdrop {
     display: block;
-    position: fixed;
+    position: absolute;
     inset: 0;
     z-index: 32;
     background: rgba(24, 24, 27, 0.22);
     backdrop-filter: blur(2px);
   }
 
-  /* 移动端底部常驻 4 格功能栏 */
+  /* 移动端底部常驻 4 格功能栏（绝对锚定在锁死的视口底部，绝不随手势拖走） */
   .mobile-dock {
-    position: fixed;
+    position: absolute;
     left: 10px;
     right: 10px;
     bottom: calc(8px + env(safe-area-inset-bottom));
     height: 54px;
-    z-index: 38;
+    z-index: 45;
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     align-items: center;
     padding: 4px;
     border-radius: 16px;
-    background: rgba(255, 255, 255, 0.94);
+    background: rgba(255, 255, 255, 0.96);
     backdrop-filter: blur(14px);
     border: 1px solid var(--line);
     box-shadow: 0 8px 28px rgba(24, 24, 27, 0.12);

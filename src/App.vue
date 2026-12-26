@@ -721,27 +721,6 @@ const fontLoadingLabel = computed(() => {
   return `正在加载「${activeFontName.value}」…`
 })
 
-let stageSwipeX = 0
-let stageSwipeY = 0
-
-function handleStageTouchStart(e: TouchEvent) {
-  if (!started.value || e.touches.length !== 1) return
-  stageSwipeX = e.touches[0].clientX
-  stageSwipeY = e.touches[0].clientY
-}
-
-function handleStageTouchEnd(e: TouchEvent) {
-  if (!started.value || zoom.value !== 1 || e.changedTouches.length !== 1) return
-  const dx = e.changedTouches[0].clientX - stageSwipeX
-  const dy = e.changedTouches[0].clientY - stageSwipeY
-  if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.4) return
-  if (dx < 0 && !isLastPage.value) {
-    goNextPage(false)
-  } else if (dx > 0 && hasPrevPage.value) {
-    goPrevPage(false)
-  }
-}
-
 function toggleMobileRightSheet() {
   if (mobileRightOpen.value) {
     mobileRightOpen.value = false
@@ -1114,7 +1093,8 @@ function handlePaperTouchMove(e: TouchEvent) {
     e.preventDefault()
     const [a, b] = [e.touches[0], e.touches[1]]
     const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY)
-    const nextScale = Math.min(3.2, Math.max(0.55, pinchStartZoom * (dist / pinchStartDist)))
+    const minScale = window.innerWidth <= 768 ? 0.85 : 0.55
+    const nextScale = Math.min(3.2, Math.max(minScale, pinchStartZoom * (dist / pinchStartDist)))
     zoom.value = nextScale
     if (nextScale <= 1) {
       panX.value = 0
@@ -1137,7 +1117,9 @@ function handlePaperTouchMove(e: TouchEvent) {
 }
 
 function handlePaperTouchEnd(e: TouchEvent) {
-  if (touchMode === 'swipe' && e.changedTouches.length === 1) {
+  if (touchMode === 'pinch' && window.innerWidth <= 768 && zoom.value < 1.01) {
+    resetZoom(true)
+  } else if (touchMode === 'swipe' && e.changedTouches.length === 1) {
     const t = e.changedTouches[0]
     const dx = t.clientX - touchStartX
     const dy = t.clientY - touchStartY
@@ -1168,6 +1150,12 @@ function handlePaperClick() {
     focusTimer = null
   }
   if (started.value) {
+    // 移动端保持底部工具栏常驻，点击纸张仅收起抽屉，不隐藏工具栏
+    if (window.innerWidth <= 768) {
+      activeLeftTool.value = null
+      mobileRightOpen.value = false
+      return
+    }
     started.value = false
     activeLeftTool.value = null
     mobileRightOpen.value = false
@@ -1936,13 +1924,11 @@ onBeforeUnmount(() => {
       </div>
     </aside>
 
-    <!-- 中间：A4 申论纸张区域（纸内滚轮缩放，纸外空白区滚轮翻页，移动端支持左右滑翻页） -->
+    <!-- 中间：A4 申论纸张区域（纸内滚轮缩放，纸外空白区滚轮翻页） -->
     <section
       ref="stageRef"
       class="paper-stage"
       @wheel.prevent="handleStageWheel"
-      @touchstart.passive="handleStageTouchStart"
-      @touchend.passive="handleStageTouchEnd"
     >
       <!-- 纸面顶部字体加载进度浮层（下载 + 解析两阶段提示，不遮挡操作） -->
       <transition name="font-toast">
