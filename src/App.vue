@@ -19,6 +19,7 @@ import {
   Lock,
   Unlock,
   RotateCcw,
+  Loader2,
 } from 'lucide-vue-next'
 import {
   GRID_THEMES,
@@ -33,11 +34,13 @@ import {
   buildRightAlignedLabelPath,
   extractCharOutlines,
   FONTS,
+  isFontLoaded,
   loadFont,
   registerCustomFont,
   removeCustomFont,
   restoreCustomFonts,
   type FontId,
+  type FontLoadStage,
   type FontOption,
 } from './core/fontOutlines'
 import {
@@ -198,6 +201,7 @@ const fontUploadError = ref('')
 const fontUploading = ref(false)
 const fontLoading = ref(false)
 const fontProgress = ref(100)
+const fontLoadStage = ref<FontLoadStage>('done')
 
 const allFonts = computed<FontOption[]>(() => {
   const builtIns = FONTS.filter((f) => !hiddenBuiltInFonts.value.includes(f.id))
@@ -698,15 +702,39 @@ const paperTransformStyle = computed(() => ({
   transform: `translate3d(${panX.value.toFixed(2)}px, ${panY.value.toFixed(2)}px, 0)`,
 }))
 
+const activeFontName = computed(() => {
+  const found =
+    customFonts.value.find((f) => f.id === currentFont.value) ??
+    FONTS.find((f) => f.id === currentFont.value)
+  return found?.name ?? '字体'
+})
+
+const fontLoadingLabel = computed(() => {
+  if (fontLoadStage.value === 'parsing') {
+    return `正在解析「${activeFontName.value}」字形…`
+  }
+  if (fontProgress.value > 0 && fontProgress.value < 100) {
+    return `正在加载「${activeFontName.value}」 ${fontProgress.value}%`
+  }
+  return `正在加载「${activeFontName.value}」…`
+})
+
 let outlineSeq = 0
 
 async function refreshOutlines() {
   const seq = ++outlineSeq
-  fontLoading.value = true
-  fontProgress.value = 0
+  const alreadyLoaded = isFontLoaded(currentFont.value)
+  if (!alreadyLoaded) {
+    fontLoading.value = true
+    fontProgress.value = 0
+    fontLoadStage.value = 'downloading'
+  }
   try {
-    const res = await extractCharOutlines(pageDocs.value, currentFont.value, (pct) => {
-      if (seq === outlineSeq) fontProgress.value = pct
+    const res = await extractCharOutlines(pageDocs.value, currentFont.value, (pct, stage) => {
+      if (seq === outlineSeq) {
+        fontProgress.value = pct
+        fontLoadStage.value = stage
+      }
     })
     if (seq !== outlineSeq) return
     shapes.value = res.shapes
@@ -719,6 +747,7 @@ async function refreshOutlines() {
     if (seq === outlineSeq) {
       fontLoading.value = false
       fontProgress.value = 100
+      fontLoadStage.value = 'done'
     }
   }
 }
@@ -1584,7 +1613,13 @@ onBeforeUnmount(() => {
                 <div class="subpanel-title-wrap">
                   <span>选择字体</span>
                   <span v-if="fontLoading" class="subpanel-loading">
-                    {{ fontProgress > 0 && fontProgress < 100 ? `加载 ${fontProgress}%` : '加载中…' }}
+                    {{
+                      fontLoadStage === 'parsing'
+                        ? '解析字形…'
+                        : fontProgress > 0 && fontProgress < 100
+                          ? `加载 ${fontProgress}%`
+                          : '加载中…'
+                    }}
                   </span>
                 </div>
                 <div class="subpanel-head-actions">
@@ -1844,6 +1879,27 @@ onBeforeUnmount(() => {
       class="paper-stage"
       @wheel.prevent="handleStageWheel"
     >
+      <!-- 纸面顶部字体加载进度浮层（下载 + 解析两阶段提示，不遮挡操作） -->
+      <transition name="font-toast">
+        <div v-if="started && fontLoading" class="font-loading-capsule" role="status" aria-live="polite">
+          <div class="font-loading-row">
+            <Loader2 class="font-loading-spin" :size="14" :stroke-width="2.2" />
+            <span class="font-loading-text">{{ fontLoadingLabel }}</span>
+          </div>
+          <div class="font-loading-track">
+            <div
+              class="font-loading-fill"
+              :class="{ 'is-indeterminate': fontLoadStage === 'parsing' || fontProgress === 0 }"
+              :style="
+                fontLoadStage === 'parsing' || fontProgress === 0
+                  ? undefined
+                  : { width: `${fontProgress}%` }
+              "
+            />
+          </div>
+        </div>
+      </transition>
+
       <div
         ref="stackRef"
         class="paper-stack"

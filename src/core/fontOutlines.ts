@@ -6,6 +6,8 @@ export type BuiltInFontId = 'wenkai' | 'qingsong'
 
 export type FontId = BuiltInFontId | `custom-${string}`
 
+export type FontLoadStage = 'downloading' | 'parsing' | 'done'
+
 export interface FontOption {
   id: FontId
   name: string
@@ -19,10 +21,22 @@ export const FONTS: FontOption[] = [
   { id: 'qingsong', name: '清松手写体', tag: '硬笔手写', desc: '秀气自然，日常手写感极佳' },
 ]
 
+// 内置字体未压缩精确字节数（用于 CDN 开启压缩或未返回 Content-Length 时兜底计算进度）
+const BUILTIN_FONT_SIZES: Record<BuiltInFontId, number> = {
+  wenkai: 25928940,
+  qingsong: 8921060,
+}
+
+const FONT_CACHE_NAME = 'changfengtie-fonts-v1'
+
 const fontInstances = new Map<FontId, opentype.Font>()
 const loadingPromises = new Map<FontId, Promise<opentype.Font>>()
-const progressListeners = new Map<FontId, Set<(pct: number) => void>>()
+const progressListeners = new Map<FontId, Set<(pct: number, stage: FontLoadStage) => void>>()
 const charPathCache = new Map<string, string>()
+
+export function isFontLoaded(fontId: FontId): boolean {
+  return fontInstances.has(fontId)
+}
 
 async function registerFontInMemory(
   id: FontId,
@@ -118,19 +132,49 @@ export function removeCustomFont(id: FontId) {
   void deleteFontRecord(id).catch(() => {})
 }
 
-function notifyProgress(fontId: FontId, pct: number) {
+function notifyProgress(fontId: FontId, pct: number, stage: FontLoadStage) {
   const listeners = progressListeners.get(fontId)
   if (!listeners) return
-  for (const cb of listeners) cb(pct)
+  for (const cb of listeners) cb(pct, stage)
+}
+
+async function readCachedFontBuffer(url: string): Promise<ArrayBuffer | null> {
+  if (typeof caches === 'undefined') return null
+  try {
+    const cache = await caches.open(FONT_CACHE_NAME)
+    const matched = await cache.match(url)
+    if (!matched) return null
+    return await matched.arrayBuffer()
+  } catch {
+    return null
+  }
+}
+
+async function writeCachedFontBuffer(url: string, buf: ArrayBuffer): Promise<void> {
+  if (typeof caches === 'undefined') return
+  try {
+    const cache = await caches.open(FONT_CACHE_NAME)
+    await cache.put(
+      url,
+      new Response(buf.slice(0), {
+        headers: {
+          'Content-Type': 'font/ttf',
+          'Content-Length': String(buf.byteLength),
+        },
+      }),
+    )
+  } catch {
+    // 隐私模式或存储配额不足时静默跳过，不影响正常使用
+  }
 }
 
 export async function loadFont(
   fontId: FontId = 'wenkai',
-  onProgress?: (pct: number) => void,
+  onProgress?: (pct: number, stage: FontLoadStage) => void,
 ): Promise<opentype.Font> {
   const existing = fontInstances.get(fontId)
   if (existing) {
-    onProgress?.(100)
+    onProgress?.(100, 'done')
     return existing
   }
 
@@ -150,39 +194,59 @@ export async function loadFont(
   let pending = loadingPromises.get(fontId)
   if (!pending) {
     pending = (async () => {
-      const res = await fetch(`${import.meta.env.BASE_URL}fonts/${fontId}.ttf`)
-      if (!res.ok) throw new Error('字体文件加载失败，请刷新重试')
+      const fontUrl = `${import.meta.env.BASE_URL}fonts/${fontId}.ttf`
+      let buf = await readCachedFontBuffer(fontUrl)
 
-      const total = Number(res.headers.get('content-length') || 0)
-      let buf: ArrayBuffer
+      if (!buf) {
+        notifyProgress(fontId, 1, 'downloading')
+        const res = await fetch(fontUrl)
+        if (!res.ok) throw new Error('字体文件加载失败，请刷新重试')
 
-      if (res.body && total > 0) {
-        const reader = res.body.getReader()
-        const chunks: Uint8Array[] = []
-        let loaded = 0
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          if (value) {
-            chunks.push(value)
-            loaded += value.byteLength
-            notifyProgress(fontId, Math.min(99, Math.round((loaded / total) * 100)))
+        const hasEncoding = Boolean(res.headers.get('content-encoding'))
+        const headerTotal = Number(res.headers.get('content-length') || 0)
+        const fallbackTotal = BUILTIN_FONT_SIZES[fontId as BuiltInFontId] || 0
+        const total = !hasEncoding && headerTotal > 0 ? headerTotal : fallbackTotal || headerTotal
+
+        if (res.body && total > 0) {
+          const reader = res.body.getReader()
+          const chunks: Uint8Array[] = []
+          let loaded = 0
+          let lastReported = 0
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (value) {
+              chunks.push(value)
+              loaded += value.byteLength
+              const pct = Math.min(99, Math.max(1, Math.round((loaded / total) * 100)))
+              if (pct !== lastReported) {
+                lastReported = pct
+                notifyProgress(fontId, pct, 'downloading')
+              }
+            }
           }
+          const merged = new Uint8Array(loaded)
+          let offset = 0
+          for (const chunk of chunks) {
+            merged.set(chunk, offset)
+            offset += chunk.byteLength
+          }
+          buf = merged.buffer
+        } else {
+          buf = await res.arrayBuffer()
         }
-        const merged = new Uint8Array(loaded)
-        let offset = 0
-        for (const chunk of chunks) {
-          merged.set(chunk, offset)
-          offset += chunk.byteLength
-        }
-        buf = merged.buffer
-      } else {
-        buf = await res.arrayBuffer()
+
+        // 写入浏览器 Cache API，下次打开或切换直接本地秒开
+        void writeCachedFontBuffer(fontUrl, buf)
       }
 
-      notifyProgress(fontId, 100)
+      // 切换为「解析字形」阶段，并让出一帧确保界面先渲染出状态提示
+      notifyProgress(fontId, 100, 'parsing')
+      await new Promise((resolve) => setTimeout(resolve, 16))
+
       const parsed = opentype.parse(buf)
       fontInstances.set(fontId, parsed)
+      notifyProgress(fontId, 100, 'done')
       return parsed
     })().finally(() => {
       loadingPromises.delete(fontId)
@@ -308,7 +372,7 @@ function buildPunctPairPath(font: opentype.Font, c1: string, c2: string, em: num
 export async function extractCharOutlines(
   docs: ShenlunLayoutResult | ShenlunLayoutResult[],
   fontId: FontId = 'wenkai',
-  onProgress?: (pct: number) => void,
+  onProgress?: (pct: number, stage: FontLoadStage) => void,
 ): Promise<{
   shapes: Map<string, string>
   missing: string[]
