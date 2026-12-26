@@ -20,6 +20,7 @@ import {
   Unlock,
   RotateCcw,
   Loader2,
+  FileText,
 } from 'lucide-vue-next'
 import {
   GRID_THEMES,
@@ -174,6 +175,7 @@ const currentIndex = ref(initialDraft?.currentIndex ?? 0)
 const started = ref(false)
 const introDismissed = ref(false)
 const activeLeftTool = ref<LeftTool | null>(null)
+const mobileRightOpen = ref(false)
 const activeRightTab = ref<RightTab>('content')
 const selectedCategory = ref<string>('全部')
 const pendingSavedCustomFont =
@@ -719,6 +721,50 @@ const fontLoadingLabel = computed(() => {
   return `正在加载「${activeFontName.value}」…`
 })
 
+let stageSwipeX = 0
+let stageSwipeY = 0
+
+function handleStageTouchStart(e: TouchEvent) {
+  if (!started.value || e.touches.length !== 1) return
+  stageSwipeX = e.touches[0].clientX
+  stageSwipeY = e.touches[0].clientY
+}
+
+function handleStageTouchEnd(e: TouchEvent) {
+  if (!started.value || zoom.value !== 1 || e.changedTouches.length !== 1) return
+  const dx = e.changedTouches[0].clientX - stageSwipeX
+  const dy = e.changedTouches[0].clientY - stageSwipeY
+  if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.4) return
+  if (dx < 0 && !isLastPage.value) {
+    goNextPage(false)
+  } else if (dx > 0 && hasPrevPage.value) {
+    goPrevPage(false)
+  }
+}
+
+function toggleMobileRightSheet() {
+  if (mobileRightOpen.value) {
+    mobileRightOpen.value = false
+  } else {
+    activeLeftTool.value = null
+    mobileRightOpen.value = true
+  }
+}
+
+function toggleMobileLeftTool(tool: LeftTool) {
+  if (activeLeftTool.value === tool) {
+    activeLeftTool.value = null
+  } else {
+    mobileRightOpen.value = false
+    activeLeftTool.value = tool
+  }
+}
+
+function closeAllMobileSheets() {
+  activeLeftTool.value = null
+  mobileRightOpen.value = false
+}
+
 let outlineSeq = 0
 
 async function refreshOutlines() {
@@ -1124,6 +1170,7 @@ function handlePaperClick() {
   if (started.value) {
     started.value = false
     activeLeftTool.value = null
+    mobileRightOpen.value = false
     return
   }
   if (zoom.value !== 1 || panX.value !== 0 || panY.value !== 0) {
@@ -1131,7 +1178,7 @@ function handlePaperClick() {
   }
   started.value = true
   activeLeftTool.value = null
-  if (activeRightTab.value === 'content') {
+  if (activeRightTab.value === 'content' && window.innerWidth > 768) {
     focusTimer = setTimeout(() => {
       textareaRef.value?.focus({ preventScroll: true })
       focusTimer = null
@@ -1445,6 +1492,7 @@ onBeforeUnmount(() => {
       'is-intro': !introDismissed,
       'is-started': started,
       'is-sub-open': started && !!activeLeftTool,
+      'is-mobile-right-open': started && mobileRightOpen,
     }"
   >
     <!-- 全页面左上角常驻：白底钢笔 Logo + 长风贴（无拼音） -->
@@ -1480,6 +1528,21 @@ onBeforeUnmount(() => {
       </div>
       <span class="corner-brand-cn">长风贴</span>
     </header>
+
+    <!-- 移动端顶部右侧轻量状态：页码与缩放重置 -->
+    <div v-if="started && (totalPages > 1 || zoom !== 1)" class="mobile-top-status">
+      <span v-if="totalPages > 1" class="mobile-page-pill">
+        {{ currentIndex + 1 }} / {{ totalPages }}
+      </span>
+      <button
+        v-if="zoom !== 1"
+        type="button"
+        class="mobile-zoom-pill"
+        @click="resetZoom(true)"
+      >
+        {{ Math.round(zoom * 100) }}%
+      </button>
+    </div>
 
     <!-- 开屏上方引导区（位于纸张图层之下，点击纸张后由上升的纸张物理覆盖并永久隐去） -->
     <section class="hero-intro" :class="{ 'is-dismissed': introDismissed }" aria-hidden="false">
@@ -1873,11 +1936,13 @@ onBeforeUnmount(() => {
       </div>
     </aside>
 
-    <!-- 中间：A4 申论纸张区域（纸内滚轮缩放，纸外空白区滚轮翻页） -->
+    <!-- 中间：A4 申论纸张区域（纸内滚轮缩放，纸外空白区滚轮翻页，移动端支持左右滑翻页） -->
     <section
       ref="stageRef"
       class="paper-stage"
       @wheel.prevent="handleStageWheel"
+      @touchstart.passive="handleStageTouchStart"
+      @touchend.passive="handleStageTouchEnd"
     >
       <!-- 纸面顶部字体加载进度浮层（下载 + 解析两阶段提示，不遮挡操作） -->
       <transition name="font-toast">
@@ -2227,6 +2292,14 @@ onBeforeUnmount(() => {
             @click="activeRightTab = 'portals'"
           >
             <span>时评</span>
+          </button>
+          <button
+            type="button"
+            class="mobile-sheet-close"
+            aria-label="收起面板"
+            @click="mobileRightOpen = false"
+          >
+            <X :size="16" />
           </button>
         </div>
 
@@ -2605,6 +2678,41 @@ onBeforeUnmount(() => {
         </template>
       </div>
     </aside>
+
+    <!-- 移动端抽屉遮罩 -->
+    <transition name="fade-backdrop">
+      <div
+        v-if="started && (activeLeftTool || mobileRightOpen)"
+        class="mobile-sheet-backdrop"
+        @click="closeAllMobileSheets"
+      />
+    </transition>
+
+    <!-- 移动端底部功能栏（仅 <= 768px 显示） -->
+    <nav v-if="started" class="mobile-dock" aria-label="移动端工具栏">
+      <button
+        type="button"
+        class="mobile-dock-btn"
+        :class="{ 'is-active': mobileRightOpen }"
+        @click="toggleMobileRightSheet"
+      >
+        <FileText :size="18" :stroke-width="1.8" />
+        <span>文稿</span>
+      </button>
+      <button
+        v-for="tool in leftTools"
+        :key="'m-' + tool.id"
+        type="button"
+        class="mobile-dock-btn"
+        :class="{ 'is-active': activeLeftTool === tool.id }"
+        @click="toggleMobileLeftTool(tool.id)"
+      >
+        <Type v-if="tool.id === 'font'" :size="18" :stroke-width="1.8" />
+        <Droplets v-else-if="tool.id === 'ink'" :size="18" :stroke-width="1.8" />
+        <Download v-else :size="18" :stroke-width="1.8" />
+        <span>{{ tool.label }}</span>
+      </button>
+    </nav>
 
     <!-- 删页撤回轻提示胶囊（6 秒自动淡出） -->
     <transition name="toast-rise">
