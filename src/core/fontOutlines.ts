@@ -369,13 +369,104 @@ function buildPunctPairPath(font: opentype.Font, c1: string, c2: string, em: num
   return combined
 }
 
+const notdefPathCache = new WeakMap<opentype.Font, string>()
+
+function getNotdefSignature(font: opentype.Font): string {
+  const cached = notdefPathCache.get(font)
+  if (cached !== undefined) return cached
+  let sig = ''
+  try {
+    const g0 = font.glyphs.get(0)
+    if (g0) {
+      const p0 = g0.getPath(0, 0, 1000)
+      if (p0.commands.length > 0) sig = p0.toPathData(1)
+    }
+  } catch {
+    sig = ''
+  }
+  notdefPathCache.set(font, sig)
+  return sig
+}
+
+// 识别部分字库用“实心黑方块 ■”或“空心矩形 □”占位缺字的情况
+function isTofuPlaceholderGlyph(font: opentype.Font, glyph: opentype.Glyph, ch: string): boolean {
+  if (!glyph || glyph.index === 0 || glyph.name === '.notdef') return true
+
+  // 几何图形块字符本身（如 ■ □）不误判
+  if (/^[\u2580-\u25FF]$/.test(ch)) return false
+
+  const rawPath = glyph.getPath(0, 0, 1000)
+  const cmds = rawPath.commands
+  if (cmds.length === 0) return true
+
+  // 1) 与该字体的 .notdef (glyph 0) 轮廓完全一致
+  const notdefSig = getNotdefSignature(font)
+  if (notdefSig && rawPath.toPathData(1) === notdefSig) return true
+
+  // 2) 检查是否仅为纯直线轴对齐矩形（无任何曲线 Q/C）：
+  //    - 1 个闭合矩形 = 实心黑方块（绝不会是任何正常汉字或标点）
+  //    - 2 个闭合矩形 = 空心豆腐块（排除极少数纯几何体“口/囗”）
+  let contourCount = 0
+  let lineCount = 0
+  let curX = 0
+  let curY = 0
+  for (const cmd of cmds) {
+    if (cmd.type === 'Q' || cmd.type === 'C') return false
+    if (cmd.type === 'M') {
+      contourCount++
+      curX = cmd.x
+      curY = cmd.y
+    } else if (cmd.type === 'L') {
+      lineCount++
+      const dx = Math.abs(cmd.x - curX)
+      const dy = Math.abs(cmd.y - curY)
+      // 非水平也非垂直的斜线 => 不是占位方块
+      if (dx > 2 && dy > 2) return false
+      curX = cmd.x
+      curY = cmd.y
+    }
+  }
+
+  const box = rawPath.getBoundingBox()
+  const w = Math.abs(box.x2 - box.x1)
+  const h = Math.abs(box.y2 - box.y1)
+  if (w < 10 || h < 10) return false
+  const ratio = w / h
+
+  // 单个轴对齐实心方块（例如 1 个 M + 3~4 条直线 L）
+  if (contourCount === 1 && lineCount >= 3 && lineCount <= 5 && ratio >= 0.35 && ratio <= 2.8) {
+    return true
+  }
+  // 双层轴对齐空心方块（排除汉字“口/囗”）
+  if (
+    contourCount === 2 &&
+    lineCount >= 6 &&
+    lineCount <= 10 &&
+    ratio >= 0.35 &&
+    ratio <= 2.8 &&
+    ch !== '口' &&
+    ch !== '囗'
+  ) {
+    return true
+  }
+
+  return false
+}
+
 function extractSingleTokenOutline(
   font: opentype.Font,
   ch: string,
   em: number,
 ): string | null {
   const chars = Array.from(ch)
-  if (chars.length > 2 || chars.some((c) => !font.charToGlyphIndex(c))) {
+  if (
+    chars.length > 2 ||
+    chars.some((c) => {
+      const idx = font.charToGlyphIndex(c)
+      if (!idx) return true
+      return isTofuPlaceholderGlyph(font, font.charToGlyph(c), c)
+    })
+  ) {
     return null
   }
 
