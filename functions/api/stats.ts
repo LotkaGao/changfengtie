@@ -1,12 +1,12 @@
 interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement
+  run(): Promise<unknown>
   first<T = Record<string, unknown>>(): Promise<T | null>
   all<T = Record<string, unknown>>(): Promise<{ results: T[] }>
 }
 
 interface D1Database {
   prepare(query: string): D1PreparedStatement
-  exec(query: string): Promise<unknown>
 }
 
 interface Env {
@@ -54,22 +54,18 @@ export async function onRequestGet(context: { request: Request; env: Env }) {
     })
   }
 
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      uid TEXT NOT NULL,
-      event TEXT NOT NULL,
-      ts INTEGER NOT NULL,
-      day TEXT NOT NULL,
-      first_day TEXT NOT NULL,
-      device TEXT NOT NULL,
-      meta TEXT
-    );
-  `)
+  try {
+    await db
+      .prepare(
+        'CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL, event TEXT NOT NULL, ts INTEGER NOT NULL, day TEXT NOT NULL, first_day TEXT NOT NULL, device TEXT NOT NULL, meta TEXT)',
+      )
+      .run()
 
-  const daysParam = Number(url.searchParams.get('days') || 30)
-  const days = Number.isFinite(daysParam) && daysParam > 0 && daysParam <= 365 ? Math.floor(daysParam) : 30
-  const sinceTs = Date.now() - days * 86400 * 1000
+    const daysParam = Number(url.searchParams.get('days') || 30)
+    const days =
+      Number.isFinite(daysParam) && daysParam > 0 && daysParam <= 365 ? Math.floor(daysParam) : 30
+    const sinceTs = Date.now() - days * 86400 * 1000
+    const todayBeijing = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
 
   const uvRow = await db
     .prepare('SELECT COUNT(DISTINCT uid) AS c FROM events WHERE event = ? AND ts >= ?')
@@ -133,9 +129,10 @@ export async function onRequestGet(context: { request: Request; env: Env }) {
            AND julianday(e.day) - julianday(u.first_day) <= 7
        )
        SELECT
-         (SELECT COUNT(*) FROM user_days WHERE julianday('now', 'localtime') - julianday(first_day) >= 1) AS eligible,
+         (SELECT COUNT(*) FROM user_days WHERE julianday(?) - julianday(first_day) >= 1) AS eligible,
          (SELECT COUNT(*) FROM returned) AS retained`,
     )
+    .bind(todayBeijing)
     .first<{ eligible: number; retained: number }>()
 
   // 近 14 天每日趋势
@@ -241,7 +238,14 @@ export async function onRequestGet(context: { request: Request; env: Env }) {
 </body>
 </html>`
 
-  return new Response(html, {
-    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
-  })
+    return new Response(html, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+    })
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return new Response(`统计查询异常：${msg}`, {
+      status: 500,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    })
+  }
 }

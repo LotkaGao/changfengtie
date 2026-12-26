@@ -5,7 +5,6 @@ interface D1PreparedStatement {
 
 interface D1Database {
   prepare(query: string): D1PreparedStatement
-  exec(query: string): Promise<unknown>
 }
 
 interface Env {
@@ -25,21 +24,14 @@ let tableReady = false
 
 async function ensureTable(db: D1Database) {
   if (tableReady) return
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      uid TEXT NOT NULL,
-      event TEXT NOT NULL,
-      ts INTEGER NOT NULL,
-      day TEXT NOT NULL,
-      first_day TEXT NOT NULL,
-      device TEXT NOT NULL,
-      meta TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_events_day ON events(day);
-    CREATE INDEX IF NOT EXISTS idx_events_event_uid ON events(event, uid);
-    CREATE INDEX IF NOT EXISTS idx_events_uid_day ON events(uid, day);
-  `)
+  await db
+    .prepare(
+      'CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL, event TEXT NOT NULL, ts INTEGER NOT NULL, day TEXT NOT NULL, first_day TEXT NOT NULL, device TEXT NOT NULL, meta TEXT)',
+    )
+    .run()
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_events_day ON events(day)').run()
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_events_event_uid ON events(event, uid)').run()
+  await db.prepare('CREATE INDEX IF NOT EXISTS idx_events_uid_day ON events(uid, day)').run()
   tableReady = true
 }
 
