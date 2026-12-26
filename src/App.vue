@@ -61,6 +61,7 @@ import {
   trackStartEdit,
   trackVisit,
 } from './core/analytics'
+import { buildStoreZip } from './core/zipStore'
 import PdfWorker from './core/pdf.worker?worker'
 
 type LeftTool = 'font' | 'ink' | 'export'
@@ -568,7 +569,7 @@ const titleHint = ref('')
 let titleHintTimer: ReturnType<typeof setTimeout> | null = null
 const centeredTitleSet = new Set<string>()
 const exporting = ref(false)
-const exportingImage = ref<'jpg' | 'png' | null>(null)
+const exportingPng = ref(false)
 const exportError = ref('')
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
@@ -1810,13 +1811,12 @@ async function printPdf() {
   }
 }
 
-async function renderPageToImageBlob(
+async function renderPageToPngBlob(
   pageDoc: ShenlunLayoutResult,
   latestShapes: Map<string, string>,
   markerPaths: { path: string; x: number; y: number }[],
-  format: 'jpg' | 'png',
 ): Promise<Blob> {
-  // 200 DPI A4（1654 × 2339 px）：在手机、iPad 与打印场景均高清锐利，且单页体积仅约 200–450 KB
+  // 200 DPI A4（1654 × 2339 px）：高清锐利无锯齿，纯白底 PNG 单页体积仅约 180–360 KB
   const widthPx = 1654
   const heightPx = 2339
   const theme = activeGridTheme.value
@@ -1870,22 +1870,19 @@ async function renderPageToImageBlob(
     ctx.fillRect(0, 0, widthPx, heightPx)
     ctx.drawImage(img, 0, 0, widthPx, heightPx)
 
-    const mime = format === 'jpg' ? 'image/jpeg' : 'image/png'
-    const quality = format === 'jpg' ? 0.85 : undefined
-
     const outBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, mime, quality),
+      canvas.toBlob(resolve, 'image/png'),
     )
-    if (!outBlob) throw new Error('生成图片文件失败')
+    if (!outBlob) throw new Error('生成 PNG 文件失败')
     return outBlob
   } finally {
     URL.revokeObjectURL(svgUrl)
   }
 }
 
-async function downloadImages(format: 'jpg' | 'png') {
-  if (exporting.value || exportingImage.value) return
-  exportingImage.value = format
+async function downloadPng() {
+  if (exporting.value || exportingPng.value) return
+  exportingPng.value = true
   exportError.value = ''
   try {
     await Promise.all([loadFont('wenkai'), loadFont(currentFont.value)])
@@ -1893,8 +1890,8 @@ async function downloadImages(format: 'jpg' | 'png') {
     const { shapes: latestShapes } = await extractCharOutlines(allDocs, currentFont.value)
     const today = formatTodayDate()
 
-    for (let i = 0; i < allDocs.length; i++) {
-      const pageDoc = allDocs[i]
+    if (allDocs.length === 1) {
+      const pageDoc = allDocs[0]
       const markerPaths = await Promise.all(
         pageDoc.markers.map(async (m) => ({
           path: await buildRightAlignedLabelPath(m.label, 2.0),
@@ -1902,25 +1899,46 @@ async function downloadImages(format: 'jpg' | 'png') {
           y: m.y,
         })),
       )
-      const blob = await renderPageToImageBlob(pageDoc, latestShapes, markerPaths, format)
+      const blob = await renderPageToPngBlob(pageDoc, latestShapes, markerPaths)
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download =
-        allDocs.length === 1
-          ? `长风贴-${today}.${format}`
-          : `长风贴-第${i + 1}页-${today}.${format}`
+      a.download = `长风贴-${today}.png`
       a.click()
       setTimeout(() => URL.revokeObjectURL(url), 5000)
-      if (i < allDocs.length - 1) {
-        await new Promise((resolve) => setTimeout(resolve, 220))
+    } else {
+      const entries: { name: string; data: Uint8Array }[] = []
+      for (let i = 0; i < allDocs.length; i++) {
+        const pageDoc = allDocs[i]
+        const markerPaths = await Promise.all(
+          pageDoc.markers.map(async (m) => ({
+            path: await buildRightAlignedLabelPath(m.label, 2.0),
+            x: m.x,
+            y: m.y,
+          })),
+        )
+        const blob = await renderPageToPngBlob(pageDoc, latestShapes, markerPaths)
+        const buf = await blob.arrayBuffer()
+        entries.push({
+          name: `长风贴-第${i + 1}页.png`,
+          data: new Uint8Array(buf),
+        })
       }
+      const zipBytes = buildStoreZip(entries)
+      const zipBlob = new Blob([zipBytes.buffer as ArrayBuffer], { type: 'application/zip' })
+      const url = URL.createObjectURL(zipBlob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `长风贴-${allDocs.length}页-${today}.zip`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
     }
-    trackExportSuccess(format, allDocs.length)
+
+    trackExportSuccess('png', allDocs.length)
   } catch (err) {
-    exportError.value = err instanceof Error ? err.message : '图片导出失败'
+    exportError.value = err instanceof Error ? err.message : 'PNG 导出失败'
   } finally {
-    exportingImage.value = null
+    exportingPng.value = false
   }
 }
 
@@ -2392,7 +2410,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="primary-btn"
-                  :disabled="exporting || !!exportingImage"
+                  :disabled="exporting || exportingPng"
                   @click="downloadPdf"
                 >
                   <Download :size="16" />
@@ -2401,32 +2419,29 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="secondary-btn"
-                  :disabled="exporting || !!exportingImage"
+                  :disabled="exporting || exportingPng"
                   @click="printPdf"
                 >
                   <Printer :size="16" />
                   <span>打开预览并打印</span>
                 </button>
-                <div class="export-img-row">
-                  <button
-                    type="button"
-                    class="secondary-btn export-img-btn"
-                    :disabled="exporting || !!exportingImage"
-                    @click="downloadImages('jpg')"
-                  >
-                    <ImagePlus :size="15" />
-                    <span>{{ exportingImage === 'jpg' ? '生成中…' : '导出 JPG' }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="secondary-btn export-img-btn"
-                    :disabled="exporting || !!exportingImage"
-                    @click="downloadImages('png')"
-                  >
-                    <ImagePlus :size="15" />
-                    <span>{{ exportingImage === 'png' ? '生成中…' : '导出 PNG' }}</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  class="secondary-btn"
+                  :disabled="exporting || exportingPng"
+                  @click="downloadPng"
+                >
+                  <ImagePlus :size="16" />
+                  <span>
+                    {{
+                      exportingPng
+                        ? '正在打包高清 PNG…'
+                        : totalPages > 1
+                          ? `导出高清 PNG 压缩包（${totalPages}页）`
+                          : '导出高清 PNG'
+                    }}
+                  </span>
+                </button>
               </div>
 
               <p v-if="exportError" class="status-warn">{{ exportError }}</p>

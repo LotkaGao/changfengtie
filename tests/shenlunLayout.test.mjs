@@ -7,6 +7,7 @@ import {
   SHENLUN,
   SAMPLE_SHENLUN_TEXT,
 } from '../src/core/shenlunLayout.ts'
+import { buildStoreZip } from '../src/core/zipStore.ts'
 
 test('empty input produces 0 slots and 6 count markers', () => {
   const res = layoutShenlun('')
@@ -123,4 +124,19 @@ test('sanitizeShenlunText strips decorative symbols and emoji while keeping Shen
     sanitizeShenlunText(dirty),
     '推动高质量发展\n1.坚持以人民为中心！（2026年）',
   )
+})
+
+test('buildStoreZip creates valid ZIP archive with local headers and EOCD', () => {
+  const enc = new TextEncoder()
+  const zip = buildStoreZip([
+    { name: '长风贴-第1页.png', data: enc.encode('PNG1') },
+    { name: '长风贴-第2页.png', data: enc.encode('PNG22') },
+  ])
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength)
+  // Local file header signature PK\x03\x04
+  assert.equal(view.getUint32(0, true), 0x04034b50)
+  // EOCD signature PK\x05\x06 at tail
+  assert.equal(view.getUint32(zip.length - 22, true), 0x06054b50)
+  // Entry count = 2
+  assert.equal(view.getUint16(zip.length - 12, true), 2)
 })
