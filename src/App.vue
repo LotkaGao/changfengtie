@@ -236,6 +236,29 @@ const savedDrafts = ref<SavedDraftItem[]>(loadSavedDraftList())
 const revealedDraftId = ref<string | null>(null)
 const draftSavedFeedback = ref(false)
 let draftFeedbackTimer: ReturnType<typeof setTimeout> | null = null
+
+interface ConfirmDialogState {
+  title: string
+  message: string
+  confirmText?: string
+  onConfirm: () => void
+}
+
+const confirmDialog = ref<ConfirmDialogState | null>(null)
+
+function openConfirmDialog(state: ConfirmDialogState) {
+  confirmDialog.value = state
+}
+
+function closeConfirmDialog() {
+  confirmDialog.value = null
+}
+
+function handleConfirmDialogOk() {
+  const fn = confirmDialog.value?.onConfirm
+  confirmDialog.value = null
+  fn?.()
+}
 const draggingFontId = ref<FontId | null>(null)
 const fontUploadError = ref('')
 const fontUploading = ref(false)
@@ -1417,6 +1440,45 @@ function removeSavedDraft(id: string) {
   persistSavedDrafts()
 }
 
+function confirmDeleteFont(font: FontOption) {
+  openConfirmDialog({
+    title: '删除字体',
+    message: font.isCustom
+      ? `确定删除本地字体「${font.name}」吗？删除后需重新上传。`
+      : `确定隐藏内置字体「${font.name}」吗？之后可点击「恢复默认」找回。`,
+    confirmText: '确认删除',
+    onConfirm: () => handleDeleteFont(font),
+  })
+}
+
+function confirmDeleteDraft(item: SavedDraftItem) {
+  openConfirmDialog({
+    title: '删除草稿',
+    message: `确定删除草稿「${item.title}」吗？删除后无法恢复。`,
+    confirmText: '确认删除',
+    onConfirm: () => removeSavedDraft(item.id),
+  })
+}
+
+function confirmDeletePortal(site: PortalItem) {
+  openConfirmDialog({
+    title: '删除常用网站',
+    message: `确定删除「${site.name}」吗？`,
+    confirmText: '确认删除',
+    onConfirm: () => removePortal(site.id),
+  })
+}
+
+function confirmRemoveCurrentPage() {
+  if (!canDeleteCurrent.value) return
+  openConfirmDialog({
+    title: '删除当前页',
+    message: `确定删除第 ${currentIndex.value + 1} 页的内容吗？`,
+    confirmText: '确认删除',
+    onConfirm: () => removeCurrentPage(),
+  })
+}
+
 let rowSwipeX = 0
 let rowSwipeY = 0
 
@@ -1862,7 +1924,7 @@ onBeforeUnmount(() => {
                     type="button"
                     class="font-del-under"
                     aria-label="删除字体"
-                    @click.stop="handleDeleteFont(f)"
+                    @click.stop="confirmDeleteFont(f)"
                   >
                     <Trash2 :size="15" />
                   </button>
@@ -2132,7 +2194,7 @@ onBeforeUnmount(() => {
             type="button"
             class="edge-hit edge-left-del"
             aria-label="删除当前页"
-            @click.stop="removeCurrentPage"
+            @click.stop="confirmRemoveCurrentPage"
           >
             <Trash2 class="edge-symbol" :size="18" :stroke-width="2" />
           </button>
@@ -2469,7 +2531,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="icon-del-btn"
                 title="删除当前页"
-                @click="removeCurrentPage"
+                @click="confirmRemoveCurrentPage"
               >
                 <Trash2 :size="14" />
               </button>
@@ -2562,7 +2624,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="draft-del-under"
                 aria-label="删除草稿"
-                @click.stop="removeSavedDraft(item.id)"
+                @click.stop="confirmDeleteDraft(item)"
               >
                 <Trash2 :size="16" />
               </button>
@@ -2700,7 +2762,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="portal-del-under"
                   aria-label="删除网站入口"
-                  @click.stop="removePortal(site.id)"
+                  @click.stop="confirmDeletePortal(site)"
                 >
                   <Trash2 :size="16" />
                 </button>
@@ -2950,6 +3012,39 @@ onBeforeUnmount(() => {
         <span>{{ tool.label }}</span>
       </button>
     </nav>
+
+    <!-- 删除二次确认弹窗 -->
+    <transition name="confirm-pop">
+      <div
+        v-if="confirmDialog"
+        class="confirm-backdrop"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="confirmDialog.title"
+        @click.self="closeConfirmDialog"
+      >
+        <div class="confirm-modal">
+          <h3 class="confirm-title">{{ confirmDialog.title }}</h3>
+          <p class="confirm-message">{{ confirmDialog.message }}</p>
+          <div class="confirm-actions">
+            <button
+              type="button"
+              class="confirm-btn is-cancel"
+              @click="closeConfirmDialog"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="confirm-btn is-danger"
+              @click="handleConfirmDialogOk"
+            >
+              {{ confirmDialog.confirmText ?? '确认删除' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </transition>
 
     <!-- 删页撤回轻提示胶囊（6 秒自动淡出） -->
     <transition name="toast-rise">
