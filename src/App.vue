@@ -9,6 +9,7 @@ import {
   Check,
   Eraser,
   IndentIncrease,
+  AlignCenter,
   Plus,
   ChevronLeft,
   ChevronRight,
@@ -25,7 +26,9 @@ import {
 } from 'lucide-vue-next'
 import {
   GRID_THEMES,
+  layoutShenlun,
   layoutShenlunArticle,
+  sanitizeShenlunText,
   SHENLUN,
   type GridTheme,
   type PageMode,
@@ -561,6 +564,9 @@ watch(
 const shapes = ref<Map<string, string>>(new Map())
 const missingChars = ref<string[]>([])
 const fontError = ref('')
+const titleHint = ref('')
+let titleHintTimer: ReturnType<typeof setTimeout> | null = null
+const centeredTitleSet = new Set<string>()
 const exporting = ref(false)
 const exportingImage = ref<'jpg' | 'png' | null>(null)
 const exportError = ref('')
@@ -1524,20 +1530,148 @@ function handleRowTouchEnd(e: TouchEvent, onReveal: () => void, onHide: () => vo
   else onHide()
 }
 
-function formatParagraphs(text: string): string {
-  return text
+function isCenteredTitleLine(line: string): boolean {
+  const trimmed = line.replace(/^[\s　]+/, '').trimEnd()
+  if (!trimmed) return false
+  if (centeredTitleSet.has(trimmed)) return true
+  // 识别已手工/按钮居中过的标题行（段前 3 个及以上全角空格且总字数不足一行）
+  if (/^　{3,}/.test(line)) {
+    const check = layoutShenlun(trimmed)
+    if (check.overflowCount === 0 && check.usedCells < SHENLUN.cols) {
+      return true
+    }
+  }
+  return false
+}
+
+function formatParagraphs(text: string, preserveCenteredTitles = false): string {
+  return sanitizeShenlunText(text)
     .replace(/\r\n?/g, '\n')
     .split('\n')
-    .map((line) => line.replace(/^[\s　]+/, '').trimEnd())
+    .map((line) => {
+      const cleanedEnd = line.trimEnd()
+      if (!cleanedEnd.trim()) return ''
+      if (preserveCenteredTitles && isCenteredTitleLine(cleanedEnd)) {
+        return cleanedEnd
+      }
+      const stripped = cleanedEnd.replace(/^[\s　]+/, '')
+      return `　　${stripped}`
+    })
     .filter((line) => line.length > 0)
-    .map((line) => `　　${line}`)
     .join('\n')
 }
 
-function handlePaste(e: ClipboardEvent) {
-  const pasted = e.clipboardData?.getData('text/plain')
-  if (!pasted) return
+function showTitleHint(msg: string) {
+  titleHint.value = msg
+  if (titleHintTimer) clearTimeout(titleHintTimer)
+  titleHintTimer = setTimeout(() => {
+    titleHint.value = ''
+    titleHintTimer = null
+  }, 2600)
+}
 
+function centerCurrentTitleLine() {
+  const el = textareaRef.value
+  const val = currentText.value
+  if (!val.trim()) return
+
+  const cursor = el ? (el.selectionStart ?? 0) : 0
+  const lines = val.replace(/\r\n?/g, '\n').split('\n')
+
+  // 定位当前光标所在行；若当前行为空则回退到首条非空行
+  let targetLineIdx = 0
+  let acc = 0
+  for (let i = 0; i < lines.length; i++) {
+    const lineEnd = acc + lines[i].length
+    if (cursor <= lineEnd) {
+      targetLineIdx = i
+      break
+    }
+    acc = lineEnd + 1
+  }
+  if (!lines[targetLineIdx]?.trim()) {
+    const firstNonEmpty = lines.findIndex((l) => l.trim().length > 0)
+    if (firstNonEmpty === -1) return
+    targetLineIdx = firstNonEmpty
+  }
+
+  const raw = sanitizeShenlunText(lines[targetLineIdx]).replace(/^[\s　]+/, '').trimEnd()
+  if (!raw) return
+
+  const measured = layoutShenlun(raw)
+  if (measured.overflowCount > 0 || measured.usedCells >= SHENLUN.cols) {
+    showTitleHint('标题需少于一行（25 格）才能居中')
+    return
+  }
+
+  const padCount = Math.floor((SHENLUN.cols - measured.usedCells) / 2)
+  lines[targetLineIdx] = `${'　'.repeat(padCount)}${raw}`
+  centeredTitleSet.add(raw)
+  titleHint.value = ''
+
+  const nextVal = lines.join('\n')
+  currentText.value = nextVal
+
+  // 将光标停在该标题行末尾
+  let nextCursor = 0
+  for (let i = 0; i <= targetLineIdx; i++) {
+    nextCursor += lines[i].length + (i < targetLineIdx ? 1 : 0)
+  }
+  nextTick(() => {
+    el?.focus({ preventScroll: true })
+    el?.setSelectionRange(nextCursor, nextCursor)
+  })
+}
+
+// 修复鼠标在文稿框内向左拖选段前空格时，移出左边界导致选不中空格或弹回选中后面文字的浏览器行为
+let taSelectDragging = false
+let taDragAnchor = 0
+
+function handleTextareaMouseDown() {
+  const el = textareaRef.value
+  if (!el) return
+  taSelectDragging = true
+  requestAnimationFrame(() => {
+    if (taSelectDragging && textareaRef.value) {
+      taDragAnchor = textareaRef.value.selectionStart ?? 0
+    }
+  })
+  window.addEventListener('mousemove', handleTextareaDragMove)
+  window.addEventListener('mouseup', handleTextareaDragEnd)
+}
+
+function handleTextareaDragMove(e: MouseEvent) {
+  if (!taSelectDragging) return
+  const el = textareaRef.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  // 当鼠标拖到输入框左缘（含内边距区域）及以左时，强制向左选到行首/文首，防止弹回选中后面文字
+  if (e.clientX <= rect.left + 14) {
+    const val = el.value
+    const anchor = Math.min(taDragAnchor, val.length)
+    let targetStart = 0
+    if (e.clientY > rect.top + 38) {
+      // 定位锚点所在段落的段首（紧跟上一换行符之后，包含全部段前空格）
+      const prevNl = val.lastIndexOf('\n', Math.max(0, anchor - 1))
+      targetStart = prevNl === -1 ? 0 : prevNl + 1
+    }
+    if (anchor >= targetStart) {
+      el.setSelectionRange(targetStart, anchor, 'backward')
+    }
+  }
+}
+
+function handleTextareaDragEnd() {
+  taSelectDragging = false
+  window.removeEventListener('mousemove', handleTextareaDragMove)
+  window.removeEventListener('mouseup', handleTextareaDragEnd)
+}
+
+function handlePaste(e: ClipboardEvent) {
+  const rawPasted = e.clipboardData?.getData('text/plain')
+  if (!rawPasted) return
+
+  const pasted = sanitizeShenlunText(rawPasted)
   const el = textareaRef.value
   const start = el?.selectionStart ?? 0
   const end = el?.selectionEnd ?? currentText.value.length
@@ -1548,11 +1682,22 @@ function handlePaste(e: ClipboardEvent) {
   const isWholeBox = start === 0 && end === currentText.value.length
   const atLineStart = start === 0 || before.endsWith('\n')
 
-  // 行中粘贴单个词组时不强行加段首缩进；粘贴文章/多段/行首则自动去空段并段首空两格
-  if (!hasNewline && !isWholeBox && !atLineStart) return
+  // 行中粘贴单个词组时不强行加段首缩进，但仍清理非申论装饰符号
+  if (!hasNewline && !isWholeBox && !atLineStart) {
+    if (pasted !== rawPasted) {
+      e.preventDefault()
+      currentText.value = before + pasted + after
+      const nextCursor = before.length + pasted.length
+      nextTick(() => {
+        el?.focus({ preventScroll: true })
+        el?.setSelectionRange(nextCursor, nextCursor)
+      })
+    }
+    return
+  }
 
   e.preventDefault()
-  const formatted = formatParagraphs(pasted)
+  const formatted = formatParagraphs(pasted, false)
   const nextVal = before + formatted + after
   currentText.value = nextVal
 
@@ -1565,7 +1710,7 @@ function handlePaste(e: ClipboardEvent) {
 
 function indentParagraphs() {
   if (!currentText.value.trim()) return
-  currentText.value = formatParagraphs(currentText.value)
+  currentText.value = formatParagraphs(currentText.value, true)
 }
 
 function clearText() {
@@ -1803,6 +1948,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('mousemove', handleWindowMouseMove)
   window.removeEventListener('mouseup', handleWindowMouseUp)
+  window.removeEventListener('mousemove', handleTextareaDragMove)
+  window.removeEventListener('mouseup', handleTextareaDragEnd)
   if (drawTimer) clearTimeout(drawTimer)
   if (deleteTimer) clearTimeout(deleteTimer)
   if (focusTimer) clearTimeout(focusTimer)
@@ -1811,6 +1958,7 @@ onBeforeUnmount(() => {
   if (saveDraftTimer) clearTimeout(saveDraftTimer)
   if (undoToastTimer) clearTimeout(undoToastTimer)
   if (draftFeedbackTimer) clearTimeout(draftFeedbackTimer)
+  if (titleHintTimer) clearTimeout(titleHintTimer)
 })
 </script>
 
@@ -2719,16 +2867,37 @@ onBeforeUnmount(() => {
             class="content-input"
             placeholder="落笔成章，在此粘贴或键入你的申论范文、时评金句与规范表述。&#10;&#10;国考标准二十五格，一页六百字，超出自动顺延续页。"
             spellcheck="false"
+            @mousedown="handleTextareaMouseDown"
             @input="trackStartEdit('input')"
             @paste="handlePaste"
           />
 
-          <p v-if="missingChars.length" class="status-warn">
+          <p v-if="titleHint" class="status-warn">{{ titleHint }}</p>
+          <p v-else-if="missingChars.length" class="status-warn">
             以下字符暂缺字形，已在格内留空：{{ missingChars.join(' ') }}
           </p>
           <p v-else-if="fontError" class="status-warn">{{ fontError }}</p>
 
           <div class="content-actions">
+            <button
+              type="button"
+              class="chip-btn"
+              :disabled="!currentText.trim()"
+              title="将当前光标所在行设为居中标题（需少于一行）"
+              @click="centerCurrentTitleLine"
+            >
+              <AlignCenter :size="14" />
+              <span>标题</span>
+            </button>
+            <button
+              type="button"
+              class="chip-btn"
+              :disabled="!currentText.trim()"
+              @click="indentParagraphs"
+            >
+              <IndentIncrease :size="14" />
+              <span>段首空两格</span>
+            </button>
             <button
               type="button"
               class="chip-btn"
@@ -2739,15 +2908,6 @@ onBeforeUnmount(() => {
               <Check v-if="draftSavedFeedback" :size="14" />
               <BookmarkPlus v-else :size="14" />
               <span>{{ draftSavedFeedback ? '已存入草稿' : '存入草稿' }}</span>
-            </button>
-            <button
-              type="button"
-              class="chip-btn"
-              :disabled="!currentText.trim()"
-              @click="indentParagraphs"
-            >
-              <IndentIncrease :size="14" />
-              <span>段首空两格</span>
             </button>
             <button
               type="button"

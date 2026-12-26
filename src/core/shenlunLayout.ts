@@ -67,6 +67,14 @@ export const GRID_THEMES: Record<
   },
 }
 
+// 清理粘贴内容中不属于申论文章的装饰性符号（如 ▲、⬛️、■、●、★、箭头、Emoji、零宽字符等）
+const NON_SHENLUN_SYMBOL_RE =
+  /[\u200B-\u200D\uFE0E\uFE0F\uFEFF\u2190-\u21FF\u2500-\u257F\u2580-\u25FF\u2600-\u27BF\u2B00-\u2BFF]|\p{Extended_Pictographic}/gu
+
+export function sanitizeShenlunText(raw: string): string {
+  return raw.replace(NON_SHENLUN_SYMBOL_RE, '')
+}
+
 const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 const closePunct = /^[，。！？；：、）》】」』”’…,.!?;:)]/u
 const openPunct = /^[（《【「『“‘(]/u

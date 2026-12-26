@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   layoutShenlun,
   layoutShenlunArticle,
+  sanitizeShenlunText,
   SHENLUN,
   SAMPLE_SHENLUN_TEXT,
 } from '../src/core/shenlunLayout.ts'
@@ -114,4 +115,12 @@ test('Shenlun adjacent quote and dot punctuation share a single cell', () => {
   const res = layoutShenlunArticle('指出：“引凤归巢”，成效显著。”')
   const tokens = res.pages[0].slots.map((s) => s.ch)
   assert.deepEqual(tokens, ['指', '出', '：“', '引', '凤', '归', '巢', '”，', '成', '效', '显', '著', '。”'])
+})
+
+test('sanitizeShenlunText strips decorative symbols and emoji while keeping Shenlun text intact', () => {
+  const dirty = '▲推动高质量发展⬛️\n★1.坚持以人民为中心！🔥（2026年）'
+  assert.equal(
+    sanitizeShenlunText(dirty),
+    '推动高质量发展\n1.坚持以人民为中心！（2026年）',
+  )
 })
