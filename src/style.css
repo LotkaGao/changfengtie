@@ -2583,6 +2583,18 @@ body,
   gap: 10px;
 }
 
+.export-img-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.export-img-btn {
+  height: 38px;
+  font-size: 13px;
+  gap: 6px;
+}
+
 .primary-btn,
 .secondary-btn {
   display: inline-flex;

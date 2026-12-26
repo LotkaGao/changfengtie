@@ -554,6 +554,7 @@ const shapes = ref<Map<string, string>>(new Map())
 const missingChars = ref<string[]>([])
 const fontError = ref('')
 const exporting = ref(false)
+const exportingImage = ref<'jpg' | 'png' | null>(null)
 const exportError = ref('')
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
@@ -1647,6 +1648,119 @@ async function printPdf() {
   }
 }
 
+async function renderPageToImageBlob(
+  pageDoc: ShenlunLayoutResult,
+  latestShapes: Map<string, string>,
+  markerPaths: { path: string; x: number; y: number }[],
+  format: 'jpg' | 'png',
+): Promise<Blob> {
+  // 200 DPI A4（1654 × 2339 px）：在手机、iPad 与打印场景均高清锐利，且单页体积仅约 200–450 KB
+  const widthPx = 1654
+  const heightPx = 2339
+  const theme = activeGridTheme.value
+  const fill = charFillColor.value
+
+  const markerSvg = markerPaths
+    .filter((m) => m.path)
+    .map((m) => `<path d="${m.path}" transform="translate(${m.x} ${m.y})"/>`)
+    .join('')
+
+  const slotsSvg = pageDoc.slots
+    .map((slot) => {
+      const d = latestShapes.get(slot.ch)
+      if (!d) return ''
+      const tf =
+        slot.scale && slot.scale !== 1
+          ? `translate(${slot.x} ${slot.y}) scale(${slot.scale})`
+          : `translate(${slot.x} ${slot.y})`
+      return `<path d="${d}" transform="${tf}"/>`
+    })
+    .join('')
+
+  const svg = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${widthPx}" height="${heightPx}" viewBox="0 0 ${SHENLUN.pageW} ${SHENLUN.pageH}">`,
+    `<rect width="${SHENLUN.pageW}" height="${SHENLUN.pageH}" fill="#ffffff"/>`,
+    `<path d="${pageDoc.innerPath}" fill="none" stroke="${theme.color}" stroke-opacity="${theme.innerOpacity}" stroke-width="0.16"/>`,
+    `<path d="${pageDoc.outerPath}" fill="none" stroke="${theme.color}" stroke-opacity="${theme.outerOpacity}" stroke-width="0.24"/>`,
+    `<g fill="${theme.color}" fill-opacity="${theme.markerOpacity}">${markerSvg}</g>`,
+    `<g fill="${fill}">${slotsSvg}</g>`,
+    `</svg>`,
+  ].join('')
+
+  const svgBlob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' })
+  const svgUrl = URL.createObjectURL(svgBlob)
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('图片渲染失败，请重试'))
+      el.src = svgUrl
+    })
+
+    const canvas = document.createElement('canvas')
+    canvas.width = widthPx
+    canvas.height = heightPx
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('浏览器不支持 Canvas 导出')
+
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, widthPx, heightPx)
+    ctx.drawImage(img, 0, 0, widthPx, heightPx)
+
+    const mime = format === 'jpg' ? 'image/jpeg' : 'image/png'
+    const quality = format === 'jpg' ? 0.85 : undefined
+
+    const outBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, mime, quality),
+    )
+    if (!outBlob) throw new Error('生成图片文件失败')
+    return outBlob
+  } finally {
+    URL.revokeObjectURL(svgUrl)
+  }
+}
+
+async function downloadImages(format: 'jpg' | 'png') {
+  if (exporting.value || exportingImage.value) return
+  exportingImage.value = format
+  exportError.value = ''
+  try {
+    await Promise.all([loadFont('wenkai'), loadFont(currentFont.value)])
+    const allDocs = pageDocs.value
+    const { shapes: latestShapes } = await extractCharOutlines(allDocs, currentFont.value)
+    const today = formatTodayDate()
+
+    for (let i = 0; i < allDocs.length; i++) {
+      const pageDoc = allDocs[i]
+      const markerPaths = await Promise.all(
+        pageDoc.markers.map(async (m) => ({
+          path: await buildRightAlignedLabelPath(m.label, 2.0),
+          x: m.x,
+          y: m.y,
+        })),
+      )
+      const blob = await renderPageToImageBlob(pageDoc, latestShapes, markerPaths, format)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download =
+        allDocs.length === 1
+          ? `长风贴-${today}.${format}`
+          : `长风贴-第${i + 1}页-${today}.${format}`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(url), 5000)
+      if (i < allDocs.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 220))
+      }
+    }
+  } catch (err) {
+    exportError.value = err instanceof Error ? err.message : '图片导出失败'
+  } finally {
+    exportingImage.value = null
+  }
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape' && started.value) {
     collapseToPaper()
@@ -2111,7 +2225,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="primary-btn"
-                  :disabled="exporting"
+                  :disabled="exporting || !!exportingImage"
                   @click="downloadPdf"
                 >
                   <Download :size="16" />
@@ -2120,12 +2234,32 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="secondary-btn"
-                  :disabled="exporting"
+                  :disabled="exporting || !!exportingImage"
                   @click="printPdf"
                 >
                   <Printer :size="16" />
                   <span>打开预览并打印</span>
                 </button>
+                <div class="export-img-row">
+                  <button
+                    type="button"
+                    class="secondary-btn export-img-btn"
+                    :disabled="exporting || !!exportingImage"
+                    @click="downloadImages('jpg')"
+                  >
+                    <ImagePlus :size="15" />
+                    <span>{{ exportingImage === 'jpg' ? '生成中…' : '导出 JPG' }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="secondary-btn export-img-btn"
+                    :disabled="exporting || !!exportingImage"
+                    @click="downloadImages('png')"
+                  >
+                    <ImagePlus :size="15" />
+                    <span>{{ exportingImage === 'png' ? '生成中…' : '导出 PNG' }}</span>
+                  </button>
+                </div>
               </div>
 
               <p v-if="exportError" class="status-warn">{{ exportError }}</p>
