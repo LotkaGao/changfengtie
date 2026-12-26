@@ -50,6 +50,14 @@ import {
   type ShenlunMaterial,
 } from './data/materials'
 import { PORTAL_COLORS, SHIZHENG_PORTALS, type PortalItem } from './data/portals'
+import {
+  trackCopybookGenerated,
+  trackEvent,
+  trackExportSuccess,
+  trackMaterialUsed,
+  trackStartEdit,
+  trackVisit,
+} from './core/analytics'
 import PdfWorker from './core/pdf.worker?worker'
 
 type LeftTool = 'font' | 'ink' | 'export'
@@ -827,6 +835,9 @@ async function refreshOutlines() {
     shapes.value = res.shapes
     missingChars.value = res.missing
     fontError.value = ''
+    if (res.shapes.size > 0) {
+      trackCopybookGenerated(pageDocs.value.length, res.shapes.size)
+    }
   } catch (err) {
     if (seq !== outlineSeq) return
     fontError.value = err instanceof Error ? err.message : '字体加载失败'
@@ -1228,6 +1239,7 @@ function handlePaperClick() {
   }
   started.value = true
   activeLeftTool.value = null
+  trackStartEdit('paper')
   if (activeRightTab.value === 'content' && window.innerWidth > 768) {
     focusTimer = setTimeout(() => {
       textareaRef.value?.focus({ preventScroll: true })
@@ -1237,6 +1249,7 @@ function handlePaperClick() {
 }
 
 function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new') {
+  trackMaterialUsed(mode, item.category)
   if (mode === 'new') {
     const prevSnapshot = doc.value
     const prevNum = currentIndex.value + 1
@@ -1417,6 +1430,7 @@ function saveCurrentToDrafts() {
   }
   savedDrafts.value = [snapshot, ...savedDrafts.value].slice(0, 50)
   persistSavedDrafts()
+  trackEvent('draft_saved', { pages: totalPages.value })
   draftSavedFeedback.value = true
   if (draftFeedbackTimer) clearTimeout(draftFeedbackTimer)
   draftFeedbackTimer = setTimeout(() => {
@@ -1444,6 +1458,7 @@ function loadSavedDraftItem(item: SavedDraftItem) {
   ink.value = item.ink
   gridTheme.value = item.gridTheme
   activeRightTab.value = 'content'
+  trackStartEdit('draft')
 }
 
 function removeSavedDraft(id: string) {
@@ -1620,6 +1635,7 @@ async function downloadPdf() {
     a.download = `长风贴-${totalPages.value}页-${formatTodayDate()}.pdf`
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 5000)
+    trackExportSuccess('pdf', totalPages.value)
   } catch (err) {
     exportError.value = err instanceof Error ? err.message : 'PDF 导出失败'
   } finally {
@@ -1641,6 +1657,7 @@ async function printPdf() {
       return
     }
     setTimeout(() => URL.revokeObjectURL(url), 60000)
+    trackExportSuccess('print', totalPages.value)
   } catch (err) {
     exportError.value = err instanceof Error ? err.message : '准备打印失败'
   } finally {
@@ -1754,6 +1771,7 @@ async function downloadImages(format: 'jpg' | 'png') {
         await new Promise((resolve) => setTimeout(resolve, 220))
       }
     }
+    trackExportSuccess(format, allDocs.length)
   } catch (err) {
     exportError.value = err instanceof Error ? err.message : '图片导出失败'
   } finally {
@@ -1768,6 +1786,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
+  trackVisit()
   window.addEventListener('keydown', onKeydown)
   loadFont('wenkai').catch((err) => {
     fontError.value = err instanceof Error ? err.message : '字体加载失败'
@@ -2700,6 +2719,7 @@ onBeforeUnmount(() => {
             class="content-input"
             placeholder="落笔成章，在此粘贴或键入你的申论范文、时评金句与规范表述。&#10;&#10;国考标准二十五格，一页六百字，超出自动顺延续页。"
             spellcheck="false"
+            @input="trackStartEdit('input')"
             @paste="handlePaste"
           />
 
