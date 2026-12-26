@@ -1,0 +1,387 @@
+import opentype from 'opentype.js'
+import { SHENLUN, type ShenlunLayoutResult } from './shenlunLayout'
+import { deleteFontRecord, listFontRecords, saveFontRecord } from './fontStore'
+
+export type BuiltInFontId = 'wenkai' | 'qingsong'
+
+export type FontId = BuiltInFontId | `custom-${string}`
+
+export interface FontOption {
+  id: FontId
+  name: string
+  tag: string
+  desc: string
+  isCustom?: boolean
+}
+
+export const FONTS: FontOption[] = [
+  { id: 'wenkai', name: '霞鹜文楷', tag: '硬笔推荐', desc: '清晰工整，贴合申论阅卷' },
+  { id: 'qingsong', name: '清松手写体', tag: '硬笔手写', desc: '秀气自然，日常手写感极佳' },
+]
+
+const fontInstances = new Map<FontId, opentype.Font>()
+const loadingPromises = new Map<FontId, Promise<opentype.Font>>()
+const progressListeners = new Map<FontId, Set<(pct: number) => void>>()
+const charPathCache = new Map<string, string>()
+
+async function registerFontInMemory(
+  id: FontId,
+  displayName: string,
+  buf: ArrayBuffer,
+): Promise<FontOption> {
+  let parsed: opentype.Font
+  try {
+    parsed = opentype.parse(buf)
+  } catch {
+    throw new Error('无法解析该字体文件，请确认文件完整')
+  }
+
+  if (parsed.tables?.fvar || !parsed.numGlyphs || !parsed.unitsPerEm) {
+    throw new Error('暂不支持可变字体或无矢量轮廓的字体')
+  }
+
+  fontInstances.set(id, parsed)
+
+  // 注册浏览器 FontFace，使字体列表中的名称直接以该字体本身显示
+  if (typeof FontFace !== 'undefined' && typeof document !== 'undefined') {
+    try {
+      const face = new FontFace(`font-${id}`, buf.slice(0))
+      await face.load()
+      document.fonts.add(face)
+    } catch {
+      // 若浏览器渲染层跳过注册，不影响 opentype 矢量轮廓与 PDF 导出
+    }
+  }
+
+  return {
+    id,
+    name: displayName,
+    tag: '本地字体',
+    desc: '已保存在本机 · 矢量导出',
+    isCustom: true,
+  }
+}
+
+export async function registerCustomFont(file: File): Promise<FontOption> {
+  if (!/\.(ttf|otf)$/i.test(file.name)) {
+    throw new Error('请选择 TTF 或 OTF 格式的字体文件')
+  }
+  if (file.size > 50 * 1024 * 1024) {
+    throw new Error('单个字体文件请控制在 50 MB 以内')
+  }
+
+  const buf = await file.arrayBuffer()
+  const id: FontId = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const rawName = file.name.replace(/\.(ttf|otf)$/i, '').trim()
+  const displayName = rawName.length > 12 ? `${rawName.slice(0, 12)}…` : rawName || '自定义字体'
+
+  const option = await registerFontInMemory(id, displayName, buf)
+
+  try {
+    await saveFontRecord({
+      id,
+      name: displayName,
+      buffer: buf,
+      createdAt: Date.now(),
+    })
+  } catch {
+    // 若浏览器隐私模式禁用 IndexedDB，本次会话依然可正常使用
+  }
+
+  return option
+}
+
+export async function restoreCustomFonts(): Promise<FontOption[]> {
+  try {
+    const records = await listFontRecords()
+    const restored: FontOption[] = []
+    for (const rec of records) {
+      try {
+        const opt = await registerFontInMemory(rec.id as FontId, rec.name, rec.buffer)
+        restored.push(opt)
+      } catch {
+        // 忽略损坏的记录
+      }
+    }
+    return restored
+  } catch {
+    return []
+  }
+}
+
+export function removeCustomFont(id: FontId) {
+  fontInstances.delete(id)
+  const prefix = `${id}:`
+  for (const key of Array.from(charPathCache.keys())) {
+    if (key.startsWith(prefix)) charPathCache.delete(key)
+  }
+  void deleteFontRecord(id).catch(() => {})
+}
+
+function notifyProgress(fontId: FontId, pct: number) {
+  const listeners = progressListeners.get(fontId)
+  if (!listeners) return
+  for (const cb of listeners) cb(pct)
+}
+
+export async function loadFont(
+  fontId: FontId = 'wenkai',
+  onProgress?: (pct: number) => void,
+): Promise<opentype.Font> {
+  const existing = fontInstances.get(fontId)
+  if (existing) {
+    onProgress?.(100)
+    return existing
+  }
+
+  if (fontId.startsWith('custom-')) {
+    throw new Error('本地字体已失效，请重新上传')
+  }
+
+  if (onProgress) {
+    let set = progressListeners.get(fontId)
+    if (!set) {
+      set = new Set()
+      progressListeners.set(fontId, set)
+    }
+    set.add(onProgress)
+  }
+
+  let pending = loadingPromises.get(fontId)
+  if (!pending) {
+    pending = (async () => {
+      const res = await fetch(`${import.meta.env.BASE_URL}fonts/${fontId}.ttf`)
+      if (!res.ok) throw new Error('字体文件加载失败，请刷新重试')
+
+      const total = Number(res.headers.get('content-length') || 0)
+      let buf: ArrayBuffer
+
+      if (res.body && total > 0) {
+        const reader = res.body.getReader()
+        const chunks: Uint8Array[] = []
+        let loaded = 0
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (value) {
+            chunks.push(value)
+            loaded += value.byteLength
+            notifyProgress(fontId, Math.min(99, Math.round((loaded / total) * 100)))
+          }
+        }
+        const merged = new Uint8Array(loaded)
+        let offset = 0
+        for (const chunk of chunks) {
+          merged.set(chunk, offset)
+          offset += chunk.byteLength
+        }
+        buf = merged.buffer
+      } else {
+        buf = await res.arrayBuffer()
+      }
+
+      notifyProgress(fontId, 100)
+      const parsed = opentype.parse(buf)
+      fontInstances.set(fontId, parsed)
+      return parsed
+    })().finally(() => {
+      loadingPromises.delete(fontId)
+      progressListeners.delete(fontId)
+    })
+    loadingPromises.set(fontId, pending)
+  }
+
+  return pending
+}
+
+function toCubicPathData(path: opentype.Path): string {
+  const cubic = new opentype.Path()
+  let x = 0
+  let y = 0
+  for (const cmd of path.commands) {
+    if (cmd.type === 'Q') {
+      cubic.curveTo(
+        (x + 2 * cmd.x1) / 3,
+        (y + 2 * cmd.y1) / 3,
+        (cmd.x + 2 * cmd.x1) / 3,
+        (cmd.y + 2 * cmd.y1) / 3,
+        cmd.x,
+        cmd.y,
+      )
+    } else {
+      cubic.commands.push(cmd)
+    }
+    if (cmd.type !== 'Z') {
+      x = cmd.x
+      y = cmd.y
+    }
+  }
+  return cubic.toPathData(3)
+}
+
+function scalePathToBox(path: opentype.Path, maxHalf: number) {
+  const box = path.getBoundingBox()
+  const maxExtent = Math.max(
+    Math.abs(box.x1),
+    Math.abs(box.x2),
+    Math.abs(box.y1),
+    Math.abs(box.y2),
+  )
+  const scale = maxExtent > 0 ? Math.min(1, maxHalf / maxExtent) : 1
+  if (scale < 1) {
+    for (const cmd of path.commands) {
+      const p = cmd as unknown as Record<string, number>
+      for (const suffix of ['', '1', '2']) {
+        const xk = `x${suffix}`
+        const yk = `y${suffix}`
+        if (xk in p) {
+          p[xk] *= scale
+          p[yk] *= scale
+        }
+      }
+    }
+  }
+}
+
+const BOTTOM_DOT_PUNCT = /^[，。、]/u
+const TOP_QUOTE_PUNCT = /^[“”‘’「」『』]/u
+const PUNCT_PAIR_RE = /^[^0-9a-zA-Z\u4e00-\u9fff]{2}$/u
+
+function shiftPath(path: opentype.Path, dx: number, dy: number) {
+  for (const cmd of path.commands) {
+    const p = cmd as unknown as Record<string, number>
+    for (const suffix of ['', '1', '2']) {
+      const xk = `x${suffix}`
+      const yk = `y${suffix}`
+      if (xk in p) {
+        p[xk] += dx
+        p[yk] += dy
+      }
+    }
+  }
+}
+
+function buildPunctPairPath(font: opentype.Font, c1: string, c2: string, em: number): opentype.Path {
+  const g1 = font.charToGlyph(c1)
+  const g2 = font.charToGlyph(c2)
+  const adv1 = ((g1.advanceWidth || font.unitsPerEm) * em) / font.unitsPerEm
+  const adv2 = ((g2.advanceWidth || font.unitsPerEm) * em) / font.unitsPerEm
+  const p1 = g1.getPath(-adv1 / 2, em * 0.36, em)
+  const p2 = g2.getPath(-adv2 / 2, em * 0.36, em)
+
+  const b1 = p1.getBoundingBox()
+  const b2 = p2.getBoundingBox()
+  const bottomY = 2.65 // 靠近 7.6mm 方格下边线（+3.8mm 为底线）
+  const topY = -2.4 // 靠近 7.6mm 方格上边线（-3.8mm 为顶线）
+  const leftX = -2.5
+  const rightX = 2.5
+
+  // 第一个标点放左半区：若是逗号/句号/顿号则贴近下边线，若是引号则贴近上边线
+  if (p1.commands.length) {
+    const dx1 = leftX - b1.x1
+    let dy1 = 0
+    if (BOTTOM_DOT_PUNCT.test(c1) || c1 === '：' || c1 === '；') {
+      dy1 = bottomY - b1.y2
+    } else if (TOP_QUOTE_PUNCT.test(c1)) {
+      dy1 = topY - b1.y1
+    }
+    shiftPath(p1, dx1, dy1)
+  }
+
+  // 第二个标点放右半区：若是逗号/句号/顿号则贴近下边线，若是引号则贴近上边线
+  if (p2.commands.length) {
+    const dx2 = rightX - b2.x2
+    let dy2 = 0
+    if (BOTTOM_DOT_PUNCT.test(c2) || c2 === '：' || c2 === '；') {
+      dy2 = bottomY - b2.y2
+    } else if (TOP_QUOTE_PUNCT.test(c2)) {
+      dy2 = topY - b2.y1
+    }
+    shiftPath(p2, dx2, dy2)
+  }
+
+  const combined = new opentype.Path()
+  combined.commands.push(...p1.commands, ...p2.commands)
+  return combined
+}
+
+export async function extractCharOutlines(
+  docs: ShenlunLayoutResult | ShenlunLayoutResult[],
+  fontId: FontId = 'wenkai',
+  onProgress?: (pct: number) => void,
+): Promise<{
+  shapes: Map<string, string>
+  missing: string[]
+}> {
+  const list = Array.isArray(docs) ? docs : [docs]
+  const shapes = new Map<string, string>()
+  const missingSet = new Set<string>()
+  const hasAny = list.some((d) => d.slots.length > 0)
+  if (!hasAny) return { shapes, missing: [] }
+
+  const font = await loadFont(fontId, onProgress)
+  const em = SHENLUN.em
+
+  for (const doc of list) {
+    for (const { ch } of doc.slots) {
+      if (!ch.trim() || shapes.has(ch) || missingSet.has(ch)) continue
+
+      const cacheKey = `${fontId}:${ch}`
+      const cached = charPathCache.get(cacheKey)
+      if (cached) {
+        shapes.set(ch, cached)
+        continue
+      }
+
+      const chars = Array.from(ch)
+      if (chars.length > 2 || chars.some((c) => !font.charToGlyphIndex(c))) {
+        missingSet.add(ch)
+        continue
+      }
+
+      let path: opentype.Path
+      if (chars.length === 1) {
+        const glyph = font.charToGlyph(ch)
+        const advance = ((glyph.advanceWidth || font.unitsPerEm) * em) / font.unitsPerEm
+        path = glyph.getPath(-advance / 2, em * 0.36, em)
+        if (path.commands.length) {
+          scalePathToBox(path, SHENLUN.cell * 0.44)
+          // 单独的逗号、句号、顿号贴近格子下边线，符合手写稿纸习惯
+          if (BOTTOM_DOT_PUNCT.test(ch)) {
+            const box = path.getBoundingBox()
+            shiftPath(path, 0, 2.65 - box.y2)
+          }
+        }
+      } else if (PUNCT_PAIR_RE.test(ch)) {
+        // 双标点合占一格：保持原字号 100% 大小，按上下左右精准落位
+        path = buildPunctPairPath(font, chars[0], chars[1], em)
+      } else {
+        // 两位数字（如 20、26、50）或序号（如 1.）合占一格，紧凑居中
+        const compactSize = em * 0.84
+        const totalW = font.getAdvanceWidth(ch, compactSize)
+        path = font.getPath(ch, -totalW / 2, compactSize * 0.36, compactSize)
+        if (path.commands.length) {
+          scalePathToBox(path, SHENLUN.cell * 0.44)
+        }
+      }
+
+      if (!path.commands.length) {
+        missingSet.add(ch)
+        continue
+      }
+
+      const data = toCubicPathData(path)
+      charPathCache.set(cacheKey, data)
+      shapes.set(ch, data)
+    }
+  }
+
+  return { shapes, missing: Array.from(missingSet) }
+}
+
+export async function buildRightAlignedLabelPath(text: string, fontSize: number): Promise<string> {
+  const font = await loadFont('wenkai')
+  const width = font.getAdvanceWidth(text, fontSize)
+  const path = font.getPath(text, -width, 0, fontSize)
+  return toCubicPathData(path)
+}

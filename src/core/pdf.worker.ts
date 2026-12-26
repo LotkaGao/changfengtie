@@ -1,0 +1,165 @@
+import {
+  PDFDocument,
+  drawSvgPath,
+  drawObject,
+  pushGraphicsState,
+  popGraphicsState,
+  translate,
+  scale,
+  rgb,
+  grayscale,
+  type PDFName,
+  type PDFRef,
+} from 'pdf-lib'
+import {
+  GRID_THEMES,
+  SHENLUN,
+  type GridTheme,
+  type ShenlunLayoutResult,
+} from './shenlunLayout'
+
+const MM_TO_PT = 72 / 25.4
+
+export interface PdfPagePayload {
+  doc: ShenlunLayoutResult
+  markerPaths: { path: string; x: number; y: number }[]
+}
+
+export interface PdfExportPayload {
+  pages: PdfPagePayload[]
+  shapes: Map<string, string>
+  ink: number // 15..85
+  gridTheme?: GridTheme
+}
+
+function hexToRgb(hex: string) {
+  const r = parseInt(hex.slice(1, 3), 16) / 255
+  const g = parseInt(hex.slice(3, 5), 16) / 255
+  const b = parseInt(hex.slice(5, 7), 16) / 255
+  return { r, g, b }
+}
+
+self.onmessage = async ({ data }: MessageEvent<PdfExportPayload>) => {
+  const { pages, shapes, ink, gridTheme = 'red' } = data
+  try {
+    const pdf = await PDFDocument.create()
+    pdf.setTitle(`长风贴 · 申论答题卡（共${pages.length}页）`)
+
+    const W = SHENLUN.pageW * MM_TO_PT
+    const H = SHENLUN.pageH * MM_TO_PT
+
+    const theme = GRID_THEMES[gridTheme] ?? GRID_THEMES.red
+    const { r, g, b } = hexToRgb(theme.color)
+    const mixOuter = (c: number) => 1 - (1 - c) * theme.outerOpacity
+    const outerColor = rgb(mixOuter(r), mixOuter(g), mixOuter(b))
+    const mixInner = (c: number) => 1 - (1 - c) * theme.innerOpacity
+    const innerColor = rgb(mixInner(r), mixInner(g), mixInner(b))
+
+    const firstDoc = pages[0]?.doc
+    if (!firstDoc) throw new Error('没有可导出的页面')
+
+    // Shared grid XObject across all pages (drawSvgPath already multiplies borderWidth by scale)
+    const gridOps = [
+      ...drawSvgPath(firstDoc.innerPath, {
+        x: 0,
+        y: H,
+        scale: MM_TO_PT,
+        color: undefined,
+        borderColor: innerColor,
+        borderWidth: 0.16,
+      }),
+      ...drawSvgPath(firstDoc.outerPath, {
+        x: 0,
+        y: H,
+        scale: MM_TO_PT,
+        color: undefined,
+        borderColor: outerColor,
+        borderWidth: 0.24,
+      }),
+    ]
+    const gridRef = pdf.context.register(pdf.context.formXObject(gridOps, { BBox: [0, 0, W, H] }))
+
+    // Shared character XObjects across all pages
+    const charRefs = new Map<string, PDFRef>()
+    const charGray = grayscale(1 - Math.min(85, Math.max(15, ink)) / 100)
+    const boxR = SHENLUN.em * MM_TO_PT
+
+    for (const item of pages) {
+      const page = pdf.addPage([W, H])
+      page.pushOperators(drawObject(page.node.newXObject('Grid', gridRef)))
+
+      // Page-specific 100字..600字 / 700字..1200字 markers
+      for (const marker of item.markerPaths) {
+        if (!marker.path) continue
+        const ops = drawSvgPath(marker.path, {
+          x: 0,
+          y: 0,
+          scale: MM_TO_PT,
+          color: outerColor,
+          borderColor: undefined,
+          borderWidth: 0,
+        })
+        const ref = pdf.context.register(
+          pdf.context.formXObject(ops, { BBox: [-48, -10, 10, 10] }),
+        )
+        page.pushOperators(
+          pushGraphicsState(),
+          translate(marker.x * MM_TO_PT, H - marker.y * MM_TO_PT),
+          drawObject(page.node.newXObject('Mark', ref)),
+          popGraphicsState(),
+        )
+      }
+
+      const charKeys = new Map<string, PDFName>()
+      for (const slot of item.doc.slots) {
+        const pathData = shapes.get(slot.ch)
+        if (!pathData) continue
+
+        if (!charRefs.has(slot.ch)) {
+          const ops = drawSvgPath(pathData, {
+            x: 0,
+            y: 0,
+            scale: MM_TO_PT,
+            color: charGray,
+            borderColor: undefined,
+            borderWidth: 0,
+          })
+          charRefs.set(
+            slot.ch,
+            pdf.context.register(
+              pdf.context.formXObject(ops, { BBox: [-boxR, -boxR, boxR, boxR] }),
+            ),
+          )
+        }
+        if (!charKeys.has(slot.ch)) {
+          charKeys.set(slot.ch, page.node.newXObject('Char', charRefs.get(slot.ch)!))
+        }
+
+        const s = slot.scale ?? 1
+        if (s !== 1) {
+          page.pushOperators(
+            pushGraphicsState(),
+            translate(slot.x * MM_TO_PT, H - slot.y * MM_TO_PT),
+            scale(s, s),
+            drawObject(charKeys.get(slot.ch)!),
+            popGraphicsState(),
+          )
+        } else {
+          page.pushOperators(
+            pushGraphicsState(),
+            translate(slot.x * MM_TO_PT, H - slot.y * MM_TO_PT),
+            drawObject(charKeys.get(slot.ch)!),
+            popGraphicsState(),
+          )
+        }
+      }
+    }
+
+    const bytes = await pdf.save()
+    self.postMessage({ bytes })
+  } catch (err) {
+    self.postMessage({
+      error: err instanceof Error ? err.message : 'PDF 生成失败，请重试',
+    })
+  }
+}

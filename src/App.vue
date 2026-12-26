@@ -1,0 +1,2572 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  Type,
+  Droplets,
+  Printer,
+  Download,
+  Sparkles,
+  Eraser,
+  IndentIncrease,
+  Plus,
+  ChevronLeft,
+  ChevronRight,
+  Trash2,
+  X,
+  ArrowUpRight,
+  ImagePlus,
+  Upload,
+  Lock,
+  Unlock,
+  RotateCcw,
+} from 'lucide-vue-next'
+import {
+  GRID_THEMES,
+  layoutShenlunArticle,
+  SAMPLE_SHENLUN_TEXT,
+  SHENLUN,
+  type GridTheme,
+  type PageMode,
+  type ShenlunLayoutResult,
+} from './core/shenlunLayout'
+import {
+  buildRightAlignedLabelPath,
+  extractCharOutlines,
+  FONTS,
+  loadFont,
+  registerCustomFont,
+  removeCustomFont,
+  restoreCustomFonts,
+  type FontId,
+  type FontOption,
+} from './core/fontOutlines'
+import {
+  MATERIAL_CATEGORIES,
+  SHENLUN_MATERIALS,
+  type ShenlunMaterial,
+} from './data/materials'
+import { PORTAL_COLORS, SHIZHENG_PORTALS, type PortalItem } from './data/portals'
+import PdfWorker from './core/pdf.worker?worker'
+
+type LeftTool = 'font' | 'ink' | 'export'
+type RightTab = 'content' | 'library' | 'portals'
+type DrawDir = 'none' | 'right' | 'left'
+
+const DRAFT_STORAGE_KEY = 'shenlun.v1.draft'
+const HINTS_STORAGE_KEY = 'shenlun.v1.hints'
+const PORTALS_STORAGE_KEY = 'shenlun.v1.portals'
+const FONT_ORDER_STORAGE_KEY = 'shenlun.v1.fontOrder'
+const FONT_HIDDEN_STORAGE_KEY = 'shenlun.v1.hiddenFonts'
+const INK_DEFAULT_STORAGE_KEY = 'shenlun.v1.inkDefault'
+
+interface ArticleItem {
+  id: number
+  text: string
+  extraBlankPages: number
+}
+
+interface SheetView {
+  articleIndex: number
+  articleId: number
+  pageInArticle: number
+  articlePageCount: number
+  isExtraBlank: boolean
+  articleTotalUsedCells: number
+  doc: ShenlunLayoutResult
+}
+
+function loadSavedDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_STORAGE_KEY)
+    if (!raw) return null
+    const data = JSON.parse(raw)
+    if (!data || !Array.isArray(data.articles) || data.articles.length === 0) return null
+    const validArticles: ArticleItem[] = data.articles
+      .filter((a: unknown): a is ArticleItem => {
+        if (!a || typeof a !== 'object') return false
+        const item = a as Record<string, unknown>
+        return typeof item.text === 'string'
+      })
+      .map((a: ArticleItem, i: number) => ({
+        id: typeof a.id === 'number' && Number.isFinite(a.id) ? a.id : i + 1,
+        text: a.text.slice(0, 50000),
+        extraBlankPages:
+          typeof a.extraBlankPages === 'number' && a.extraBlankPages >= 0 && a.extraBlankPages <= 10
+            ? Math.floor(a.extraBlankPages)
+            : 0,
+      }))
+    if (!validArticles.length) return null
+    const savedFont =
+      typeof data.currentFont === 'string' &&
+      (FONTS.some((f) => f.id === data.currentFont) || data.currentFont.startsWith('custom-'))
+        ? (data.currentFont as FontId)
+        : 'wenkai'
+    const validInk =
+      typeof data.ink === 'number' && data.ink >= 15 && data.ink <= 85 ? Math.round(data.ink) : 32
+    const validTheme: GridTheme = data.gridTheme === 'mono' ? 'mono' : 'red'
+    const validIdx =
+      typeof data.currentIndex === 'number' && data.currentIndex >= 0 ? Math.floor(data.currentIndex) : 0
+    return {
+      articles: validArticles,
+      currentIndex: validIdx,
+      currentFont: savedFont,
+      ink: validInk,
+      gridTheme: validTheme,
+    }
+  } catch {
+    return null
+  }
+}
+
+function loadSavedHints() {
+  try {
+    const raw = localStorage.getItem(HINTS_STORAGE_KEY)
+    if (!raw) return { visitedPaper: false, usedEdge: false }
+    const parsed = JSON.parse(raw)
+    return {
+      visitedPaper: Boolean(parsed?.visitedPaper),
+      usedEdge: Boolean(parsed?.usedEdge),
+    }
+  } catch {
+    return { visitedPaper: false, usedEdge: false }
+  }
+}
+
+interface InkDefaultSetting {
+  ink: number
+  gridTheme: GridTheme
+}
+
+function loadInkDefault(): InkDefaultSetting | null {
+  try {
+    const raw = localStorage.getItem(INK_DEFAULT_STORAGE_KEY)
+    if (!raw) return null
+    const data = JSON.parse(raw)
+    if (
+      typeof data?.ink === 'number' &&
+      data.ink >= 15 &&
+      data.ink <= 85 &&
+      (data.gridTheme === 'red' || data.gridTheme === 'mono')
+    ) {
+      return { ink: Math.round(data.ink), gridTheme: data.gridTheme }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+const initialDraft = loadSavedDraft()
+const initialHints = loadSavedHints()
+const lockedInkDefault = ref<InkDefaultSetting | null>(loadInkDefault())
+
+let nextArticleId = initialDraft
+  ? Math.max(...initialDraft.articles.map((a) => a.id), 1) + 1
+  : 2
+const articles = ref<ArticleItem[]>(
+  initialDraft?.articles ?? [{ id: 1, text: '', extraBlankPages: 0 }],
+)
+const currentIndex = ref(initialDraft?.currentIndex ?? 0)
+
+const started = ref(false)
+const introDismissed = ref(false)
+const activeLeftTool = ref<LeftTool | null>(null)
+const activeRightTab = ref<RightTab>('content')
+const selectedCategory = ref<string>('全部')
+const pendingSavedCustomFont =
+  initialDraft?.currentFont?.startsWith('custom-') ? initialDraft.currentFont : null
+const currentFont = ref<FontId>(
+  pendingSavedCustomFont ? 'wenkai' : (initialDraft?.currentFont ?? 'wenkai'),
+)
+function loadSavedStringArray(key: string): string[] {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+const customFonts = ref<FontOption[]>([])
+const fontOrder = ref<string[]>(loadSavedStringArray(FONT_ORDER_STORAGE_KEY))
+const hiddenBuiltInFonts = ref<string[]>(loadSavedStringArray(FONT_HIDDEN_STORAGE_KEY))
+const revealedFontId = ref<FontId | null>(null)
+const draggingFontId = ref<FontId | null>(null)
+const fontUploadError = ref('')
+const fontUploading = ref(false)
+const fontLoading = ref(false)
+const fontProgress = ref(100)
+
+const allFonts = computed<FontOption[]>(() => {
+  const builtIns = FONTS.filter((f) => !hiddenBuiltInFonts.value.includes(f.id))
+  const pool = [...customFonts.value, ...builtIns]
+  const orderMap = new Map<string, number>()
+  fontOrder.value.forEach((id, idx) => orderMap.set(id, idx))
+  return pool.sort((a, b) => {
+    const ia = orderMap.has(a.id) ? orderMap.get(a.id)! : Number.MAX_SAFE_INTEGER
+    const ib = orderMap.has(b.id) ? orderMap.get(b.id)! : Number.MAX_SAFE_INTEGER
+    return ia - ib
+  })
+})
+
+watch(
+  fontOrder,
+  (list) => {
+    try {
+      localStorage.setItem(FONT_ORDER_STORAGE_KEY, JSON.stringify(list))
+    } catch {
+      // 忽略存储限制
+    }
+  },
+  { deep: true },
+)
+
+watch(
+  hiddenBuiltInFonts,
+  (list) => {
+    try {
+      localStorage.setItem(FONT_HIDDEN_STORAGE_KEY, JSON.stringify(list))
+    } catch {
+      // 忽略存储限制
+    }
+  },
+  { deep: true },
+)
+const ink = ref(initialDraft?.ink ?? lockedInkDefault.value?.ink ?? 32)
+const gridTheme = ref<GridTheme>(
+  initialDraft?.gridTheme ?? lockedInkDefault.value?.gridTheme ?? 'red',
+)
+
+const isCurrentInkLocked = computed(
+  () =>
+    lockedInkDefault.value !== null &&
+    lockedInkDefault.value.ink === ink.value &&
+    lockedInkDefault.value.gridTheme === gridTheme.value,
+)
+
+function toggleLockInkDefault() {
+  if (isCurrentInkLocked.value) {
+    lockedInkDefault.value = null
+    try {
+      localStorage.removeItem(INK_DEFAULT_STORAGE_KEY)
+    } catch {
+      // 忽略存储限制
+    }
+    return
+  }
+  const next: InkDefaultSetting = { ink: ink.value, gridTheme: gridTheme.value }
+  lockedInkDefault.value = next
+  try {
+    localStorage.setItem(INK_DEFAULT_STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    // 忽略存储限制
+  }
+}
+const hasVisitedPaper = ref(initialHints.visitedPaper)
+const hasUsedEdge = ref(initialHints.usedEdge)
+
+function loadSavedPortals(): PortalItem[] {
+  try {
+    const raw = localStorage.getItem(PORTALS_STORAGE_KEY)
+    if (!raw) return SHIZHENG_PORTALS.map((p) => ({ ...p }))
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return SHIZHENG_PORTALS.map((p) => ({ ...p }))
+    return parsed
+      .filter((item): item is PortalItem => {
+        if (!item || typeof item !== 'object') return false
+        const p = item as Record<string, unknown>
+        return typeof p.id === 'string' && typeof p.name === 'string' && typeof p.url === 'string'
+      })
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        url: p.url,
+        desc: typeof p.desc === 'string' ? p.desc : '',
+        tag: typeof p.tag === 'string' ? p.tag : '自定义',
+        badgeText: typeof p.badgeText === 'string' && p.badgeText ? p.badgeText : p.name.slice(0, 2),
+        bg: typeof p.bg === 'string' && p.bg ? p.bg : PORTAL_COLORS[0],
+        accent: typeof p.accent === 'string' && p.accent ? p.accent : '#ffffff',
+        logoImage: typeof p.logoImage === 'string' ? p.logoImage : undefined,
+      }))
+  } catch {
+    return SHIZHENG_PORTALS.map((p) => ({ ...p }))
+  }
+}
+
+const portals = ref<PortalItem[]>(loadSavedPortals())
+const revealedPortalId = ref<string | null>(null)
+const draggingPortalId = ref<string | null>(null)
+const editingLogoId = ref<string | null>(null)
+const showAddPortal = ref(false)
+const newPortalName = ref('')
+const newPortalUrl = ref('')
+const newPortalBadge = ref('')
+const newPortalColor = ref<string>(PORTAL_COLORS[0])
+const newPortalImage = ref<string | undefined>(undefined)
+
+watch(
+  portals,
+  (list) => {
+    try {
+      localStorage.setItem(PORTALS_STORAGE_KEY, JSON.stringify(list))
+    } catch {
+      // 静默忽略存储异常
+    }
+  },
+  { deep: true },
+)
+
+function normalizeUrl(input: string): string {
+  const trimmed = input.trim()
+  if (!trimmed) return ''
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+}
+
+function readImageAsThumb(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const img = new Image()
+      img.onload = () => {
+        const size = 96
+        const canvas = document.createElement('canvas')
+        canvas.width = size
+        canvas.height = size
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          resolve(String(reader.result || ''))
+          return
+        }
+        const scale = Math.max(size / img.width, size / img.height)
+        const w = img.width * scale
+        const h = img.height * scale
+        ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h)
+        resolve(canvas.toDataURL('image/png'))
+      }
+      img.onerror = () => reject(new Error('图片读取失败'))
+      img.src = String(reader.result || '')
+    }
+    reader.onerror = () => reject(new Error('文件读取失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function handlePortalLogoUpload(e: Event, targetId: string | 'new') {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    const dataUrl = await readImageAsThumb(file)
+    if (targetId === 'new') {
+      newPortalImage.value = dataUrl
+    } else {
+      const item = portals.value.find((p) => p.id === targetId)
+      if (item) item.logoImage = dataUrl
+    }
+  } catch {
+    // 忽略无效图片
+  }
+}
+
+function addCustomPortal() {
+  const name = newPortalName.value.trim()
+  const url = normalizeUrl(newPortalUrl.value)
+  if (!name || !url) return
+  let hostDesc = url
+  try {
+    hostDesc = new URL(url).hostname
+  } catch {
+    hostDesc = url
+  }
+  portals.value.push({
+    id: `custom-${Date.now()}`,
+    name,
+    url,
+    desc: hostDesc,
+    tag: '自选',
+    badgeText: (newPortalBadge.value.trim() || name.slice(0, 2)).slice(0, 2),
+    bg: newPortalColor.value,
+    accent: '#ffffff',
+    logoImage: newPortalImage.value,
+  })
+  newPortalName.value = ''
+  newPortalUrl.value = ''
+  newPortalBadge.value = ''
+  newPortalColor.value = PORTAL_COLORS[0]
+  newPortalImage.value = undefined
+  showAddPortal.value = false
+}
+
+function removePortal(id: string) {
+  portals.value = portals.value.filter((p) => p.id !== id)
+  if (revealedPortalId.value === id) revealedPortalId.value = null
+  if (editingLogoId.value === id) editingLogoId.value = null
+}
+
+function restoreDefaultPortals() {
+  portals.value = SHIZHENG_PORTALS.map((p) => ({ ...p }))
+}
+
+function handlePortalDragStart(e: DragEvent, id: string) {
+  draggingPortalId.value = id
+  revealedPortalId.value = null
+  editingLogoId.value = null
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', id)
+  }
+}
+
+function handlePortalDragEnter(targetId: string) {
+  const fromId = draggingPortalId.value
+  if (!fromId || fromId === targetId) return
+  const fromIdx = portals.value.findIndex((p) => p.id === fromId)
+  const toIdx = portals.value.findIndex((p) => p.id === targetId)
+  if (fromIdx === -1 || toIdx === -1) return
+  const next = [...portals.value]
+  const [moved] = next.splice(fromIdx, 1)
+  next.splice(toIdx, 0, moved)
+  portals.value = next
+}
+
+function handlePortalDragEnd() {
+  draggingPortalId.value = null
+}
+
+const activeGridTheme = computed(() => GRID_THEMES[gridTheme.value])
+
+const filteredMaterials = computed(() =>
+  selectedCategory.value === '全部'
+    ? SHENLUN_MATERIALS
+    : SHENLUN_MATERIALS.filter((m) => m.category === selectedCategory.value),
+)
+
+function persistHints() {
+  try {
+    localStorage.setItem(
+      HINTS_STORAGE_KEY,
+      JSON.stringify({
+        visitedPaper: hasVisitedPaper.value,
+        usedEdge: hasUsedEdge.value,
+      }),
+    )
+  } catch {
+    // 静默忽略隐私模式存储限制
+  }
+}
+
+let saveDraftTimer: ReturnType<typeof setTimeout> | null = null
+watch(
+  [articles, currentIndex, currentFont, ink, gridTheme],
+  () => {
+    if (saveDraftTimer) clearTimeout(saveDraftTimer)
+    saveDraftTimer = setTimeout(() => {
+      try {
+        localStorage.setItem(
+          DRAFT_STORAGE_KEY,
+          JSON.stringify({
+            articles: articles.value,
+            currentIndex: currentIndex.value,
+            currentFont: currentFont.value,
+            ink: ink.value,
+            gridTheme: gridTheme.value,
+          }),
+        )
+      } catch {
+        // 静默忽略配额或权限异常
+      }
+      saveDraftTimer = null
+    }, 280)
+  },
+  { deep: true },
+)
+const shapes = ref<Map<string, string>>(new Map())
+const missingChars = ref<string[]>([])
+const fontError = ref('')
+const exporting = ref(false)
+const exportError = ref('')
+const textareaRef = ref<HTMLTextAreaElement | null>(null)
+const stageRef = ref<HTMLElement | null>(null)
+const stackRef = ref<HTMLElement | null>(null)
+
+const leftQuoteCols = [
+  [
+    '为天地立心，为生民立命，为往圣继绝学，为万世开太平',
+    '江山就是人民，人民就是江山',
+    '治国有常，利民为本',
+    '先天下之忧而忧，后天下之乐而乐',
+    '政之所兴在顺民心，政之所废在逆民心',
+  ],
+  [
+    '民之所忧，我必念之；民之所盼，我必行之',
+    '功成不必在我，功成必定有我',
+    '些小吾曹州县吏，一枝一叶总关情',
+    '利民之事，丝发必兴；厉民之事，毫末必去',
+    '我将无我，不负人民',
+  ],
+  [
+    '大道至简，实干为要',
+    '空谈误国，实干兴邦',
+    '以百姓心为心，与人民同呼吸、共命运',
+    '民惟邦本，本固邦宁',
+    '一枝一叶总关情，一点一滴见初心',
+  ],
+  [
+    '知屋漏者在宇下，知政失者在草野',
+    '涉浅水者得鱼虾，涉深水者得蛟龙',
+    '民生无小事，枝叶总关情',
+    '守正创新，行稳致远',
+    '不忘初心，牢记使命',
+  ],
+]
+
+const rightQuoteCols = [
+  [
+    '把申论写在祖国的大地上',
+    '路虽远，行则将至；事虽难，做则必成',
+    '青年一代有理想、有本领、有担当，国家就有前途，民族就有希望',
+    '追风赶月莫停留，平芜尽处是春山',
+    '艰难方显勇毅，磨砺始得玉成',
+  ],
+  [
+    '时代各有不同，青春一脉相承',
+    '纸上得来终觉浅，绝知此事要躬行',
+    '星光不问赶路人，时光不负有心人',
+    '踔厉奋发，勇毅前行',
+    '心有所信，方能行远',
+  ],
+  [
+    '道阻且长，行则将至；行而不辍，未来可期',
+    '致广大而尽精微',
+    '于危机中育新机，于变局中开新局',
+    '逢山开道，遇水架桥',
+    '行百里者半九十',
+  ],
+  [
+    '志之所趋，无远弗届，穷山距海，不能限也',
+    '以史为鉴，开创未来',
+    '踔厉奋发新时代，笃行不怠向未来',
+    '唯有脚沾泥土，方能心怀山河',
+    '把论文写在祖国大地上，把奋斗融入时代洪流中',
+  ],
+]
+
+const leftColTiming = [
+  { dur: '86s', delay: '-18s' },
+  { dur: '68s', delay: '-42s' },
+  { dur: '76s', delay: '-9s' },
+  { dur: '62s', delay: '-31s' },
+]
+
+const rightColTiming = [
+  { dur: '64s', delay: '-14s' },
+  { dur: '78s', delay: '-36s' },
+  { dur: '68s', delay: '-6s' },
+  { dur: '88s', delay: '-48s' },
+]
+
+// 滚轮围绕鼠标缩放 & 放大拖拽状态
+const zoom = ref(1)
+const panX = ref(0)
+const panY = ref(0)
+const isDragging = ref(false)
+const isResettingZoom = ref(false)
+let dragActive = false
+let didDrag = false
+let dragStartX = 0
+let dragStartY = 0
+let dragOriginX = 0
+let dragOriginY = 0
+let resetZoomTimer: ReturnType<typeof setTimeout> | null = null
+let lastWheelTurnAt = 0
+let wheelAccum = 0
+let wheelResetTimer: ReturnType<typeof setTimeout> | null = null
+const fastDraw = ref(false)
+
+// 抽纸覆盖 & 删页退场动效状态
+const drawDir = ref<DrawDir>('none')
+const drawAnimKey = ref(0)
+const underDoc = ref<ShenlunLayoutResult | null>(null)
+const underPageNum = ref(1)
+const deletingDoc = ref<ShenlunLayoutResult | null>(null)
+const deletingPageNum = ref(1)
+const deleteAnimKey = ref(0)
+let drawTimer: ReturnType<typeof setTimeout> | null = null
+let deleteTimer: ReturnType<typeof setTimeout> | null = null
+
+interface DeletedPageSnapshot {
+  articles: ArticleItem[]
+  currentIndex: number
+  pageNum: number
+}
+const undoPageSnapshot = ref<DeletedPageSnapshot | null>(null)
+let undoToastTimer: ReturnType<typeof setTimeout> | null = null
+
+// 按「篇」自动连排：粘贴多少字就自动生成多少页，标尺自然累加
+const articleLayouts = computed(() =>
+  articles.value.map((a) => layoutShenlunArticle(a.text, a.extraBlankPages)),
+)
+
+const flatSheets = computed<SheetView[]>(() => {
+  const list: SheetView[] = []
+  articleLayouts.value.forEach((layout, articleIndex) => {
+    const article = articles.value[articleIndex]
+    const contentPages = layout.pages.length - article.extraBlankPages
+    layout.pages.forEach((pageDoc, pageInArticle) => {
+      list.push({
+        articleIndex,
+        articleId: article.id,
+        pageInArticle,
+        articlePageCount: layout.pages.length,
+        isExtraBlank: pageInArticle >= contentPages,
+        articleTotalUsedCells: layout.totalUsedCells,
+        doc: pageDoc,
+      })
+    })
+  })
+  return list
+})
+
+const totalPages = computed(() => flatSheets.value.length)
+
+watch(totalPages, (len) => {
+  if (currentIndex.value >= len) {
+    currentIndex.value = Math.max(0, len - 1)
+  }
+})
+
+const pageDocs = computed(() => flatSheets.value.map((s) => s.doc))
+const currentSheet = computed(() => flatSheets.value[currentIndex.value] ?? flatSheets.value[0])
+const doc = computed(() => currentSheet.value.doc)
+const isLastPage = computed(() => currentIndex.value === totalPages.value - 1)
+const hasPrevPage = computed(() => currentIndex.value > 0)
+const canDeleteCurrent = computed(() => totalPages.value > 1)
+const canContinueEssay = computed(() => currentSheet.value.articlePageCount < 30)
+
+const currentPageLabel = computed(() => {
+  const sheet = currentSheet.value
+  const start = sheet.doc.startOffset
+  const end = start + SHENLUN.capacity
+  if (sheet.articlePageCount === 1) {
+    return '小题 · 600字'
+  }
+  if (sheet.articlePageCount === 2) {
+    return `大作文 · ${start + 1}–${end}`
+  }
+  return `长文 · ${start + 1}–${end}`
+})
+
+const currentText = computed({
+  get: () => articles.value[currentSheet.value.articleIndex]?.text ?? '',
+  set: (val: string) => {
+    const idx = currentSheet.value.articleIndex
+    if (articles.value[idx]) {
+      articles.value[idx].text = val
+    }
+  },
+})
+
+const leftTools: { id: LeftTool; label: string }[] = [
+  { id: 'font', label: '字体' },
+  { id: 'ink', label: '描红' },
+  { id: 'export', label: '导出' },
+]
+
+const activeToolIndex = computed(() =>
+  activeLeftTool.value ? leftTools.findIndex((t) => t.id === activeLeftTool.value) : -1,
+)
+const lastToolIndex = ref(0)
+
+watch(activeToolIndex, (idx) => {
+  if (idx >= 0) lastToolIndex.value = idx
+})
+
+const currentFontName = computed(
+  () => allFonts.value.find((f) => f.id === currentFont.value)?.name ?? '霞鹜文楷',
+)
+
+const charFillColor = computed(() => {
+  const v = Math.round(255 * (1 - ink.value / 100))
+  return `rgb(${v}, ${v}, ${v})`
+})
+
+const paperTransformStyle = computed(() => ({
+  '--zoom': zoom.value.toFixed(4),
+  transform: `translate3d(${panX.value.toFixed(2)}px, ${panY.value.toFixed(2)}px, 0)`,
+}))
+
+let outlineSeq = 0
+
+async function refreshOutlines() {
+  const seq = ++outlineSeq
+  fontLoading.value = true
+  fontProgress.value = 0
+  try {
+    const res = await extractCharOutlines(pageDocs.value, currentFont.value, (pct) => {
+      if (seq === outlineSeq) fontProgress.value = pct
+    })
+    if (seq !== outlineSeq) return
+    shapes.value = res.shapes
+    missingChars.value = res.missing
+    fontError.value = ''
+  } catch (err) {
+    if (seq !== outlineSeq) return
+    fontError.value = err instanceof Error ? err.message : '字体加载失败'
+  } finally {
+    if (seq === outlineSeq) {
+      fontLoading.value = false
+      fontProgress.value = 100
+    }
+  }
+}
+
+watch(
+  [pageDocs, currentFont],
+  () => {
+    void refreshOutlines()
+  },
+  { immediate: true },
+)
+
+function triggerSheetDraw(
+  dir: 'right' | 'left',
+  prevSnapshot: ShenlunLayoutResult,
+  prevPageNum: number,
+  rapid = false,
+) {
+  if (drawTimer) clearTimeout(drawTimer)
+  fastDraw.value = rapid
+  underDoc.value = prevSnapshot
+  underPageNum.value = prevPageNum
+  drawDir.value = dir
+  drawAnimKey.value++
+  drawTimer = setTimeout(() => {
+    drawDir.value = 'none'
+    underDoc.value = null
+    fastDraw.value = false
+    drawTimer = null
+  }, rapid ? 340 : 660)
+}
+
+function addPage(mode: PageMode) {
+  if (!hasUsedEdge.value) {
+    hasUsedEdge.value = true
+    persistHints()
+  }
+  const prevSnapshot = doc.value
+  const prevNum = currentIndex.value + 1
+  if (mode === 'essay') {
+    if (!canContinueEssay.value) return
+    const artIdx = currentSheet.value.articleIndex
+    articles.value[artIdx].extraBlankPages++
+    nextTick(() => {
+      // 跳到当前篇刚追加的最后一页空白续页
+      let targetIdx = 0
+      for (let i = 0; i <= artIdx; i++) {
+        targetIdx += articleLayouts.value[i].pages.length
+      }
+      currentIndex.value = Math.max(0, targetIdx - 1)
+      triggerSheetDraw('right', prevSnapshot, prevNum)
+    })
+    return
+  }
+
+  articles.value.push({
+    id: nextArticleId++,
+    text: '',
+    extraBlankPages: 0,
+  })
+  nextTick(() => {
+    currentIndex.value = totalPages.value - 1
+    triggerSheetDraw('right', prevSnapshot, prevNum)
+  })
+}
+
+function goPrevPage(rapid = false) {
+  if (!hasPrevPage.value) return
+  const prevSnapshot = doc.value
+  const prevNum = currentIndex.value + 1
+  currentIndex.value--
+  triggerSheetDraw('left', prevSnapshot, prevNum, rapid)
+}
+
+function goNextPage(rapid = false) {
+  if (isLastPage.value) return
+  const prevSnapshot = doc.value
+  const prevNum = currentIndex.value + 1
+  currentIndex.value++
+  triggerSheetDraw('right', prevSnapshot, prevNum, rapid)
+}
+
+function removeCurrentPage() {
+  if (!canDeleteCurrent.value) return
+  if (deleteTimer) clearTimeout(deleteTimer)
+  if (undoToastTimer) clearTimeout(undoToastTimer)
+
+  // 保存撤回快照
+  undoPageSnapshot.value = {
+    articles: articles.value.map((a) => ({ ...a })),
+    currentIndex: currentIndex.value,
+    pageNum: currentIndex.value + 1,
+  }
+  undoToastTimer = setTimeout(() => {
+    undoPageSnapshot.value = null
+    undoToastTimer = null
+  }, 6000)
+
+  deletingDoc.value = doc.value
+  deletingPageNum.value = currentIndex.value + 1
+  deleteAnimKey.value++
+
+  const sheet = currentSheet.value
+  const article = articles.value[sheet.articleIndex]
+  if (sheet.isExtraBlank) {
+    article.extraBlankPages = Math.max(0, article.extraBlankPages - 1)
+  } else if (sheet.articlePageCount === 1 && articles.value.length > 1) {
+    articles.value.splice(sheet.articleIndex, 1)
+  } else if (sheet.doc.srcStart !== undefined && sheet.doc.srcEnd !== undefined) {
+    const raw = article.text
+    const nextRaw = (raw.slice(0, sheet.doc.srcStart) + raw.slice(sheet.doc.srcEnd))
+      .replace(/\n{2,}/g, '\n')
+      .replace(/^\n+|\n+$/g, '')
+    article.text = nextRaw
+    if (!nextRaw.trim()) {
+      if (article.extraBlankPages > 0) {
+        article.extraBlankPages = Math.max(0, article.extraBlankPages - 1)
+      } else if (articles.value.length > 1) {
+        articles.value.splice(sheet.articleIndex, 1)
+      }
+    }
+  } else if (article.extraBlankPages > 0) {
+    article.extraBlankPages = Math.max(0, article.extraBlankPages - 1)
+  } else if (articles.value.length > 1) {
+    articles.value.splice(sheet.articleIndex, 1)
+  }
+
+  nextTick(() => {
+    if (currentIndex.value >= totalPages.value) {
+      currentIndex.value = Math.max(0, totalPages.value - 1)
+    }
+  })
+
+  deleteTimer = setTimeout(() => {
+    deletingDoc.value = null
+    deleteTimer = null
+  }, 480)
+}
+
+function undoRemovePage() {
+  const snap = undoPageSnapshot.value
+  if (!snap) return
+  if (undoToastTimer) {
+    clearTimeout(undoToastTimer)
+    undoToastTimer = null
+  }
+  articles.value = snap.articles.map((a) => ({ ...a }))
+  currentIndex.value = snap.currentIndex
+  undoPageSnapshot.value = null
+}
+
+function dismissUndoToast() {
+  if (undoToastTimer) {
+    clearTimeout(undoToastTimer)
+    undoToastTimer = null
+  }
+  undoPageSnapshot.value = null
+}
+
+function handlePaperWheel(e: WheelEvent) {
+  if (!introDismissed.value) return
+  if (drawDir.value !== 'none' || Date.now() - lastWheelTurnAt < 700) return
+  const stage = stageRef.value
+  const stack = stackRef.value
+  if (!stage || !stack) return
+  const rect = stage.getBoundingClientRect()
+  const cx = rect.left + rect.width / 2
+  const cy = rect.top + rect.height / 2
+  const mx = e.clientX - cx
+  const my = e.clientY - cy
+
+  const factor = Math.exp(-e.deltaY * 0.0014)
+  const nextScale = Math.min(3.2, Math.max(0.55, zoom.value * factor))
+  if (Math.abs(nextScale - zoom.value) < 0.0001) return
+
+  const ratio = nextScale / zoom.value
+  let nextX = mx - (mx - panX.value) * ratio
+  let nextY = my - (my - panY.value) * ratio
+
+  if (nextScale <= 1) {
+    nextX = 0
+    nextY = 0
+  } else {
+    const baseW = stack.offsetWidth / zoom.value
+    const baseH = stack.offsetHeight / zoom.value
+    const maxPanX = (baseW * (nextScale - 1)) / 2
+    const maxPanY = (baseH * (nextScale - 1)) / 2
+    nextX = Math.min(maxPanX, Math.max(-maxPanX, nextX))
+    nextY = Math.min(maxPanY, Math.max(-maxPanY, nextY))
+  }
+
+  zoom.value = nextScale
+  panX.value = nextX
+  panY.value = nextY
+}
+
+function handleStageWheel(e: WheelEvent) {
+  if (Math.abs(e.deltaY) < 2) return
+  if (wheelResetTimer) clearTimeout(wheelResetTimer)
+  wheelResetTimer = setTimeout(() => {
+    wheelAccum = 0
+  }, 180)
+
+  // 反向滚动时立刻清零累计值，避免滞后
+  if ((wheelAccum > 0 && e.deltaY < 0) || (wheelAccum < 0 && e.deltaY > 0)) {
+    wheelAccum = 0
+  }
+  wheelAccum += e.deltaY
+
+  const threshold = 90
+  const now = Date.now()
+  if (now - lastWheelTurnAt < 110) return
+
+  if (wheelAccum >= threshold) {
+    wheelAccum -= threshold
+    if (!isLastPage.value) {
+      const rapid = now - lastWheelTurnAt < 420
+      lastWheelTurnAt = now
+      goNextPage(rapid)
+    } else {
+      wheelAccum = 0
+    }
+  } else if (wheelAccum <= -threshold) {
+    wheelAccum += threshold
+    if (hasPrevPage.value) {
+      const rapid = now - lastWheelTurnAt < 420
+      lastWheelTurnAt = now
+      goPrevPage(rapid)
+    } else {
+      wheelAccum = 0
+    }
+  }
+}
+
+function resetZoom(animated = true) {
+  if (Math.abs(zoom.value - 1) < 0.001 && panX.value === 0 && panY.value === 0) return
+  if (resetZoomTimer) clearTimeout(resetZoomTimer)
+  if (animated) {
+    isResettingZoom.value = true
+    resetZoomTimer = setTimeout(() => {
+      isResettingZoom.value = false
+      resetZoomTimer = null
+    }, 360)
+  }
+  zoom.value = 1
+  panX.value = 0
+  panY.value = 0
+}
+
+function handlePaperMouseDown(e: MouseEvent) {
+  if (e.button !== 0 || zoom.value <= 1.001) return
+  dragActive = true
+  didDrag = false
+  dragStartX = e.clientX
+  dragStartY = e.clientY
+  dragOriginX = panX.value
+  dragOriginY = panY.value
+  window.addEventListener('mousemove', handleWindowMouseMove)
+  window.addEventListener('mouseup', handleWindowMouseUp)
+}
+
+function handleWindowMouseMove(e: MouseEvent) {
+  if (!dragActive) return
+  const dx = e.clientX - dragStartX
+  const dy = e.clientY - dragStartY
+  if (!didDrag && Math.hypot(dx, dy) > 4) {
+    didDrag = true
+    isDragging.value = true
+  }
+  if (!didDrag) return
+
+  const stack = stackRef.value
+  if (!stack) return
+  const baseW = stack.offsetWidth / zoom.value
+  const baseH = stack.offsetHeight / zoom.value
+  const maxPanX = (baseW * (zoom.value - 1)) / 2
+  const maxPanY = (baseH * (zoom.value - 1)) / 2
+  panX.value = Math.min(maxPanX, Math.max(-maxPanX, dragOriginX + dx))
+  panY.value = Math.min(maxPanY, Math.max(-maxPanY, dragOriginY + dy))
+}
+
+function handleWindowMouseUp() {
+  dragActive = false
+  isDragging.value = false
+  window.removeEventListener('mousemove', handleWindowMouseMove)
+  window.removeEventListener('mouseup', handleWindowMouseUp)
+}
+
+// 触屏手势：双指捏合缩放、放大后单指拖动、100% 时单指左右滑动翻页
+let touchMode: 'none' | 'pan' | 'swipe' | 'pinch' = 'none'
+let touchStartX = 0
+let touchStartY = 0
+let touchOriginX = 0
+let touchOriginY = 0
+let pinchStartDist = 0
+let pinchStartZoom = 1
+
+function handlePaperTouchStart(e: TouchEvent) {
+  if (e.touches.length === 2) {
+    touchMode = 'pinch'
+    const [a, b] = [e.touches[0], e.touches[1]]
+    pinchStartDist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY)
+    pinchStartZoom = zoom.value
+    return
+  }
+  if (e.touches.length === 1) {
+    const t = e.touches[0]
+    touchStartX = t.clientX
+    touchStartY = t.clientY
+    touchOriginX = panX.value
+    touchOriginY = panY.value
+    touchMode = zoom.value > 1.01 ? 'pan' : 'swipe'
+  }
+}
+
+function handlePaperTouchMove(e: TouchEvent) {
+  if (touchMode === 'pinch' && e.touches.length === 2 && pinchStartDist > 0) {
+    e.preventDefault()
+    const [a, b] = [e.touches[0], e.touches[1]]
+    const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY)
+    const nextScale = Math.min(3.2, Math.max(0.55, pinchStartZoom * (dist / pinchStartDist)))
+    zoom.value = nextScale
+    if (nextScale <= 1) {
+      panX.value = 0
+      panY.value = 0
+    }
+    return
+  }
+  if (touchMode === 'pan' && e.touches.length === 1) {
+    e.preventDefault()
+    const t = e.touches[0]
+    const stack = stackRef.value
+    if (!stack) return
+    const baseW = stack.offsetWidth / zoom.value
+    const baseH = stack.offsetHeight / zoom.value
+    const maxPanX = (baseW * (zoom.value - 1)) / 2
+    const maxPanY = (baseH * (zoom.value - 1)) / 2
+    panX.value = Math.min(maxPanX, Math.max(-maxPanX, touchOriginX + (t.clientX - touchStartX)))
+    panY.value = Math.min(maxPanY, Math.max(-maxPanY, touchOriginY + (t.clientY - touchStartY)))
+  }
+}
+
+function handlePaperTouchEnd(e: TouchEvent) {
+  if (touchMode === 'swipe' && e.changedTouches.length === 1) {
+    const t = e.changedTouches[0]
+    const dx = t.clientX - touchStartX
+    const dy = t.clientY - touchStartY
+    if (Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      if (dx < 0 && !isLastPage.value) goNextPage(false)
+      else if (dx > 0 && hasPrevPage.value) goPrevPage(false)
+    }
+  }
+  touchMode = 'none'
+}
+
+let focusTimer: ReturnType<typeof setTimeout> | null = null
+
+function handlePaperClick() {
+  if (didDrag) {
+    didDrag = false
+    return
+  }
+  if (!introDismissed.value) {
+    introDismissed.value = true
+  }
+  if (!hasVisitedPaper.value) {
+    hasVisitedPaper.value = true
+    persistHints()
+  }
+  if (focusTimer) {
+    clearTimeout(focusTimer)
+    focusTimer = null
+  }
+  if (started.value) {
+    started.value = false
+    activeLeftTool.value = null
+    return
+  }
+  if (zoom.value !== 1 || panX.value !== 0 || panY.value !== 0) {
+    resetZoom(true)
+  }
+  started.value = true
+  activeLeftTool.value = null
+  if (activeRightTab.value === 'content') {
+    focusTimer = setTimeout(() => {
+      textareaRef.value?.focus({ preventScroll: true })
+      focusTimer = null
+    }, 260)
+  }
+}
+
+function applyMaterial(item: ShenlunMaterial, asNewArticle: boolean) {
+  if (asNewArticle) {
+    const prevSnapshot = doc.value
+    const prevNum = currentIndex.value + 1
+    articles.value.push({
+      id: nextArticleId++,
+      text: item.content,
+      extraBlankPages: 0,
+    })
+    activeRightTab.value = 'content'
+    nextTick(() => {
+      // 跳到新篇第一页
+      let startIdx = 0
+      for (let i = 0; i < articles.value.length - 1; i++) {
+        startIdx += articleLayouts.value[i].pages.length
+      }
+      currentIndex.value = startIdx
+      triggerSheetDraw('right', prevSnapshot, prevNum)
+    })
+    return
+  }
+  currentText.value = item.content
+  activeRightTab.value = 'content'
+  nextTick(() => textareaRef.value?.focus({ preventScroll: true }))
+}
+
+function selectLeftTool(id: LeftTool) {
+  started.value = true
+  if (activeLeftTool.value === id) {
+    activeLeftTool.value = null
+    return
+  }
+  activeLeftTool.value = id
+}
+
+function closeLeftSubpanel() {
+  activeLeftTool.value = null
+}
+
+function handleRightPanelInteract() {
+  if (activeLeftTool.value) {
+    activeLeftTool.value = null
+  }
+}
+
+function chooseFont(id: FontId) {
+  fontUploadError.value = ''
+  currentFont.value = id
+}
+
+async function handleFontFileUpload(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  fontUploadError.value = ''
+  fontUploading.value = true
+  try {
+    const added = await registerCustomFont(file)
+    customFonts.value.unshift(added)
+    fontOrder.value = [added.id, ...allFonts.value.map((f) => f.id).filter((id) => id !== added.id)]
+    currentFont.value = added.id
+  } catch (err) {
+    fontUploadError.value = err instanceof Error ? err.message : '字体导入失败'
+  } finally {
+    fontUploading.value = false
+  }
+}
+
+function handleDeleteFont(font: FontOption) {
+  if (allFonts.value.length <= 1) return
+  if (revealedFontId.value === font.id) revealedFontId.value = null
+
+  if (font.isCustom) {
+    customFonts.value = customFonts.value.filter((f) => f.id !== font.id)
+    removeCustomFont(font.id)
+  } else if (!hiddenBuiltInFonts.value.includes(font.id)) {
+    hiddenBuiltInFonts.value = [...hiddenBuiltInFonts.value, font.id]
+  }
+
+  fontOrder.value = fontOrder.value.filter((id) => id !== font.id)
+
+  if (currentFont.value === font.id) {
+    const fallback = allFonts.value[0]?.id ?? 'wenkai'
+    currentFont.value = fallback
+  }
+}
+
+function restoreDefaultFonts() {
+  hiddenBuiltInFonts.value = []
+}
+
+function handleFontDragStart(e: DragEvent, id: FontId) {
+  draggingFontId.value = id
+  revealedFontId.value = null
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', id)
+  }
+}
+
+function handleFontDragEnter(targetId: FontId) {
+  const fromId = draggingFontId.value
+  if (!fromId || fromId === targetId) return
+  const ids = allFonts.value.map((f) => f.id)
+  const fromIdx = ids.indexOf(fromId)
+  const toIdx = ids.indexOf(targetId)
+  if (fromIdx === -1 || toIdx === -1) return
+  ids.splice(fromIdx, 1)
+  ids.splice(toIdx, 0, fromId)
+  fontOrder.value = ids
+}
+
+function handleFontDragEnd() {
+  draggingFontId.value = null
+}
+
+function collapseToPaper() {
+  started.value = false
+  activeLeftTool.value = null
+}
+
+function fillSample() {
+  currentText.value = SAMPLE_SHENLUN_TEXT
+  nextTick(() => textareaRef.value?.focus())
+}
+
+function formatParagraphs(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/^[\s　]+/, '').trimEnd())
+    .filter((line) => line.length > 0)
+    .map((line) => `　　${line}`)
+    .join('\n')
+}
+
+function handlePaste(e: ClipboardEvent) {
+  const pasted = e.clipboardData?.getData('text/plain')
+  if (!pasted) return
+
+  const el = textareaRef.value
+  const start = el?.selectionStart ?? 0
+  const end = el?.selectionEnd ?? currentText.value.length
+  const before = currentText.value.slice(0, start)
+  const after = currentText.value.slice(end)
+
+  const hasNewline = /[\r\n]/.test(pasted)
+  const isWholeBox = start === 0 && end === currentText.value.length
+  const atLineStart = start === 0 || before.endsWith('\n')
+
+  // 行中粘贴单个词组时不强行加段首缩进；粘贴文章/多段/行首则自动去空段并段首空两格
+  if (!hasNewline && !isWholeBox && !atLineStart) return
+
+  e.preventDefault()
+  const formatted = formatParagraphs(pasted)
+  const nextVal = before + formatted + after
+  currentText.value = nextVal
+
+  const nextCursor = before.length + formatted.length
+  nextTick(() => {
+    el?.focus({ preventScroll: true })
+    el?.setSelectionRange(nextCursor, nextCursor)
+  })
+}
+
+function indentParagraphs() {
+  if (!currentText.value.trim()) return
+  currentText.value = formatParagraphs(currentText.value)
+}
+
+function clearText() {
+  currentText.value = ''
+  nextTick(() => textareaRef.value?.focus())
+}
+
+async function generatePdfBytes(): Promise<Uint8Array> {
+  exportError.value = ''
+  await Promise.all([loadFont('wenkai'), loadFont(currentFont.value)])
+  const allDocs = pageDocs.value
+  const { shapes: latestShapes } = await extractCharOutlines(allDocs, currentFont.value)
+
+  const pdfPages = await Promise.all(
+    allDocs.map(async (pageDoc) => ({
+      doc: pageDoc,
+      markerPaths: await Promise.all(
+        pageDoc.markers.map(async (m) => ({
+          path: await buildRightAlignedLabelPath(m.label, 2.0),
+          x: m.x,
+          y: m.y,
+        })),
+      ),
+    })),
+  )
+
+  return new Promise((resolve, reject) => {
+    const worker = new PdfWorker()
+    worker.onmessage = (e: MessageEvent<{ bytes?: Uint8Array; error?: string }>) => {
+      worker.terminate()
+      if (e.data.error || !e.data.bytes) {
+        reject(new Error(e.data.error || 'PDF 生成失败'))
+      } else {
+        resolve(e.data.bytes)
+      }
+    }
+    worker.onerror = () => {
+      worker.terminate()
+      reject(new Error('PDF 导出线程异常，请重试'))
+    }
+    worker.postMessage({
+      pages: pdfPages,
+      shapes: latestShapes,
+      ink: ink.value,
+      gridTheme: gridTheme.value,
+    })
+  })
+}
+
+function formatTodayDate(): string {
+  const d = new Date()
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+async function downloadPdf() {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    const bytes = await generatePdfBytes()
+    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `长风贴-${totalPages.value}页-${formatTodayDate()}.pdf`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+  } catch (err) {
+    exportError.value = err instanceof Error ? err.message : 'PDF 导出失败'
+  } finally {
+    exporting.value = false
+  }
+}
+
+async function printPdf() {
+  if (exporting.value) return
+  exporting.value = true
+  try {
+    const bytes = await generatePdfBytes()
+    const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' })
+    const url = URL.createObjectURL(blob)
+    const win = window.open(url, '_blank')
+    if (!win) {
+      exportError.value = '浏览器拦截了打印窗口，请改用「下载 PDF」后打印'
+      URL.revokeObjectURL(url)
+      return
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
+  } catch (err) {
+    exportError.value = err instanceof Error ? err.message : '准备打印失败'
+  } finally {
+    exporting.value = false
+  }
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && started.value) {
+    collapseToPaper()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  loadFont('wenkai').catch((err) => {
+    fontError.value = err instanceof Error ? err.message : '字体加载失败'
+  })
+  restoreCustomFonts().then((list) => {
+    customFonts.value = list
+    if (pendingSavedCustomFont && list.some((f) => f.id === pendingSavedCustomFont)) {
+      currentFont.value = pendingSavedCustomFont
+    }
+  })
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('mousemove', handleWindowMouseMove)
+  window.removeEventListener('mouseup', handleWindowMouseUp)
+  if (drawTimer) clearTimeout(drawTimer)
+  if (deleteTimer) clearTimeout(deleteTimer)
+  if (focusTimer) clearTimeout(focusTimer)
+  if (resetZoomTimer) clearTimeout(resetZoomTimer)
+  if (wheelResetTimer) clearTimeout(wheelResetTimer)
+  if (saveDraftTimer) clearTimeout(saveDraftTimer)
+  if (undoToastTimer) clearTimeout(undoToastTimer)
+})
+</script>
+
+<template>
+  <main
+    class="stage"
+    :class="{
+      'is-intro': !introDismissed,
+      'is-started': started,
+      'is-sub-open': started && !!activeLeftTool,
+    }"
+  >
+    <!-- 全页面左上角常驻：白底钢笔 Logo + 长风贴（无拼音） -->
+    <header class="corner-brand" aria-label="长风贴">
+      <div class="corner-logo" aria-hidden="true">
+        <svg
+          class="brand-mark"
+          viewBox="0 0 32 32"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M16 4.5L23.2 15.8L20.1 23.8H11.9L8.8 15.8L16 4.5Z"
+            stroke="#1b1b19"
+            stroke-width="1.6"
+            stroke-linejoin="round"
+          />
+          <path
+            d="M16 4.5V14.6"
+            stroke="#1b1b19"
+            stroke-width="1.4"
+            stroke-linecap="round"
+          />
+          <circle cx="16" cy="16.4" r="1.7" fill="#c85a4d" />
+          <path
+            d="M11.6 26.8H20.4"
+            stroke="#1b1b19"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-opacity="0.75"
+          />
+        </svg>
+      </div>
+      <span class="corner-brand-cn">长风贴</span>
+    </header>
+
+    <!-- 开屏上方引导区（位于纸张图层之下，点击纸张后由上升的纸张物理覆盖并永久隐去） -->
+    <section class="hero-intro" :class="{ 'is-dismissed': introDismissed }" aria-hidden="false">
+      <h1 class="hero-ruby-title" aria-label="长风贴">
+        <span class="hero-ruby-unit">
+          <span class="hero-pinyin">Cháng</span>
+          <span class="hero-char">长</span>
+        </span>
+        <span class="hero-ruby-unit">
+          <span class="hero-pinyin">Fēng</span>
+          <span class="hero-char">风</span>
+        </span>
+        <span class="hero-ruby-unit">
+          <span class="hero-pinyin">Tiè</span>
+          <span class="hero-char">贴</span>
+        </span>
+      </h1>
+      <p class="hero-slogan">纸上的申论<span class="hero-sep">　</span>从这里开始</p>
+      <p class="hero-desc">
+        面向考公考编的极简申论字帖 · 国考标准 25 格 · 1:1 矢量印出
+      </p>
+      <p class="hero-cta">点击纸张，开始书写</p>
+      <svg
+        class="hero-loop-arrow"
+        viewBox="0 0 64 76"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        aria-hidden="true"
+      >
+        <path
+          class="arrow-stem"
+          d="M34 4 C46 14, 52 28, 42 36 C32 43, 18 35, 21 24 C24 14, 38 18, 34 42 C32 52, 32 60, 32 68"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <path
+          class="arrow-head"
+          d="M25.5 60.5 L32 69 L38.5 60.5"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+    </section>
+
+    <!-- 初始态左右两侧由上到下缓慢滚动的考公/家国情怀语录（点击纸张展开后柔和隐去） -->
+    <div class="ambient-quotes" :class="{ 'is-hidden': started }" aria-hidden="true">
+      <div class="quote-side is-left">
+        <div
+          v-for="(col, cIdx) in leftQuoteCols"
+          :key="'l' + cIdx"
+          class="quote-col"
+          :class="`is-col-${cIdx}`"
+          :style="{
+            '--dur': leftColTiming[cIdx].dur,
+            '--delay': leftColTiming[cIdx].delay,
+          }"
+        >
+          <div class="quote-track">
+            <span v-for="(q, i) in col" :key="'a' + i" class="quote-item">{{ q }}</span>
+            <span v-for="(q, i) in col" :key="'b' + i" class="quote-item">{{ q }}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="quote-side is-right">
+        <div
+          v-for="(col, cIdx) in rightQuoteCols"
+          :key="'r' + cIdx"
+          class="quote-col"
+          :class="`is-col-${cIdx}`"
+          :style="{
+            '--dur': rightColTiming[cIdx].dur,
+            '--delay': rightColTiming[cIdx].delay,
+          }"
+        >
+          <div class="quote-track">
+            <span v-for="(q, i) in col" :key="'a' + i" class="quote-item">{{ q }}</span>
+            <span v-for="(q, i) in col" :key="'b' + i" class="quote-item">{{ q }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 左侧：极简一级工具栏 + 底部独立缩放胶囊 -->
+    <aside class="left-rail" :aria-hidden="!started">
+      <div class="rail-center">
+        <nav class="rail-nav" aria-label="工具栏">
+          <div
+            class="rail-indicator"
+            :class="{ 'is-visible': activeToolIndex >= 0 }"
+            :style="{ transform: `translateY(${lastToolIndex * 56}px)` }"
+          />
+          <button
+            v-for="tool in leftTools"
+            :key="tool.id"
+            type="button"
+            class="rail-btn"
+            :class="{ 'is-active': activeLeftTool === tool.id }"
+            @click="selectLeftTool(tool.id)"
+          >
+            <Type v-if="tool.id === 'font'" :size="18" :stroke-width="1.8" />
+            <Droplets v-else-if="tool.id === 'ink'" :size="18" :stroke-width="1.8" />
+            <Download v-else :size="18" :stroke-width="1.8" />
+            <span>{{ tool.label }}</span>
+          </button>
+        </nav>
+
+        <!-- 缩放复位胶囊：独立置于工具栏正下方，不与工具栏合体 -->
+        <transition name="fade-pill">
+          <button
+            v-if="Math.abs(zoom - 1) > 0.01"
+            type="button"
+            class="rail-zoom-pill"
+            title="点击恢复 100%"
+            @click="resetZoom(true)"
+          >
+            {{ Math.round(zoom * 100) }}%
+          </button>
+        </transition>
+
+        <!-- 左侧统一二级面板：字体 / 描红 / 导出 均在左侧展开 -->
+        <transition name="pop-left">
+          <div v-if="started && activeLeftTool" class="left-subpanel" @click.stop>
+            <!-- 1. 字体 -->
+            <template v-if="activeLeftTool === 'font'">
+              <div class="subpanel-head">
+                <div class="subpanel-title-wrap">
+                  <span>选择字体</span>
+                  <span v-if="fontLoading" class="subpanel-loading">
+                    {{ fontProgress > 0 && fontProgress < 100 ? `加载 ${fontProgress}%` : '加载中…' }}
+                  </span>
+                </div>
+                <div class="subpanel-head-actions">
+                  <button
+                    v-if="hiddenBuiltInFonts.length > 0"
+                    type="button"
+                    class="mini-link-btn"
+                    @click="restoreDefaultFonts"
+                  >
+                    恢复默认
+                  </button>
+                  <button
+                    type="button"
+                    class="subpanel-close"
+                    aria-label="收起面板"
+                    @click="closeLeftSubpanel"
+                  >
+                    <X :size="14" />
+                  </button>
+                </div>
+              </div>
+              <div class="font-list">
+                <div
+                  v-for="f in allFonts"
+                  :key="f.id"
+                  class="font-row"
+                  :class="{
+                    'is-deletable': allFonts.length > 1,
+                    'is-revealed': revealedFontId === f.id,
+                    'is-dragging-card': draggingFontId === f.id,
+                  }"
+                  draggable="true"
+                  @dragstart="handleFontDragStart($event, f.id)"
+                  @dragover.prevent
+                  @dragenter.prevent="handleFontDragEnter(f.id)"
+                  @drop.prevent
+                  @dragend="handleFontDragEnd"
+                  @mouseleave="revealedFontId = null"
+                >
+                  <button
+                    v-if="allFonts.length > 1"
+                    type="button"
+                    class="font-del-under"
+                    aria-label="删除字体"
+                    @click.stop="handleDeleteFont(f)"
+                  >
+                    <Trash2 :size="15" />
+                  </button>
+
+                  <button
+                    type="button"
+                    class="font-option"
+                    :class="{ 'is-selected': currentFont === f.id }"
+                    @click="chooseFont(f.id)"
+                  >
+                    <div class="font-option-body">
+                      <div class="font-option-main">
+                        <span
+                          class="font-name"
+                          :style="{ fontFamily: `'font-${f.id}', 'STKaiti', serif` }"
+                        >
+                          {{ f.name }}
+                        </span>
+                        <span class="font-tag">{{ f.tag }}</span>
+                      </div>
+                      <span class="font-desc">{{ f.desc }}</span>
+                    </div>
+
+                    <div
+                      class="font-tail"
+                      @mouseenter="allFonts.length > 1 && (revealedFontId = f.id)"
+                    />
+                  </button>
+                </div>
+              </div>
+
+              <p v-if="fontUploadError" class="status-warn">{{ fontUploadError }}</p>
+
+              <label class="upload-font-btn" :class="{ 'is-busy': fontUploading }">
+                <Upload :size="14" />
+                <span>{{ fontUploading ? '正在解析字体…' : '上传本地 TTF 字体' }}</span>
+                <input
+                  type="file"
+                  accept=".ttf,.otf"
+                  hidden
+                  :disabled="fontUploading"
+                  @change="handleFontFileUpload"
+                />
+              </label>
+            </template>
+
+            <!-- 2. 描红 -->
+            <template v-else-if="activeLeftTool === 'ink'">
+              <div class="subpanel-head">
+                <div class="subpanel-title-wrap">
+                  <span>描红深浅</span>
+                  <span class="cell-badge">{{ ink }}%</span>
+                </div>
+                <button
+                  type="button"
+                  class="subpanel-close"
+                  aria-label="收起面板"
+                  @click="closeLeftSubpanel"
+                >
+                  <X :size="14" />
+                </button>
+              </div>
+
+              <div class="ink-control">
+                <input
+                  v-model.number="ink"
+                  type="range"
+                  min="15"
+                  max="85"
+                  step="1"
+                  class="ink-slider"
+                  aria-label="描红深浅"
+                />
+                <div class="ink-scale">
+                  <span>极浅</span>
+                  <span>标准</span>
+                  <span>偏深</span>
+                </div>
+              </div>
+
+              <div class="preset-row">
+                <button
+                  v-for="preset in [
+                    { label: '极浅 22%', value: 22 },
+                    { label: '标准 32%', value: 32 },
+                    { label: '偏深 50%', value: 50 },
+                  ]"
+                  :key="preset.value"
+                  type="button"
+                  class="preset-btn"
+                  :class="{ 'is-active': ink === preset.value }"
+                  @click="ink = preset.value"
+                >
+                  {{ preset.label }}
+                </button>
+              </div>
+
+              <div class="subpanel-divider" />
+
+              <div class="grid-theme-block">
+                <span class="subpanel-label">格线颜色</span>
+                <div class="theme-row">
+                  <button
+                    v-for="t in (['red', 'mono'] as GridTheme[])"
+                    :key="t"
+                    type="button"
+                    class="theme-btn"
+                    :class="{ 'is-active': gridTheme === t }"
+                    @click="gridTheme = t"
+                  >
+                    <span class="theme-dot" :style="{ background: GRID_THEMES[t].color }" />
+                    <span>{{ GRID_THEMES[t].name }}</span>
+                  </button>
+                </div>
+                <p class="subpanel-note">
+                  黑白打印机推荐选择「黑白」，避免格线发虚。
+                </p>
+              </div>
+
+              <button
+                type="button"
+                class="lock-default-btn"
+                :class="{ 'is-locked': isCurrentInkLocked }"
+                :title="isCurrentInkLocked ? '已锁定为默认，点击取消' : '将当前描红浓度与格线设为默认'"
+                @click="toggleLockInkDefault"
+              >
+                <Lock v-if="isCurrentInkLocked" :size="13" :stroke-width="2" />
+                <Unlock v-else :size="13" :stroke-width="1.9" />
+                <span>{{ isCurrentInkLocked ? '已固定为默认' : '固定为默认设置' }}</span>
+              </button>
+            </template>
+
+            <!-- 3. 导出 -->
+            <template v-else>
+              <div class="subpanel-head">
+                <div class="subpanel-title-wrap">
+                  <span>导出与打印</span>
+                </div>
+                <button
+                  type="button"
+                  class="subpanel-close"
+                  aria-label="收起面板"
+                  @click="closeLeftSubpanel"
+                >
+                  <X :size="14" />
+                </button>
+              </div>
+
+              <div class="spec-card">
+                <div class="spec-row">
+                  <span>纸张规格</span>
+                  <strong>A4 纵向（210×297 mm）</strong>
+                </div>
+                <div class="spec-row">
+                  <span>答题卡阵列</span>
+                  <strong>25×24 格（600格/页）</strong>
+                </div>
+                <div class="spec-row">
+                  <span>字体与描红</span>
+                  <strong>{{ currentFontName }} · {{ ink }}%</strong>
+                </div>
+                <div class="spec-row">
+                  <span>格线风格</span>
+                  <strong>{{ activeGridTheme.name }}</strong>
+                </div>
+                <div class="spec-row">
+                  <span>导出页数</span>
+                  <strong>共 {{ totalPages }} 页</strong>
+                </div>
+              </div>
+
+              <div class="export-actions">
+                <button
+                  type="button"
+                  class="primary-btn"
+                  :disabled="exporting"
+                  @click="downloadPdf"
+                >
+                  <Download :size="16" />
+                  <span>{{ exporting ? '正在生成矢量 PDF…' : '下载 1:1 矢量 PDF' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="secondary-btn"
+                  :disabled="exporting"
+                  @click="printPdf"
+                >
+                  <Printer :size="16" />
+                  <span>打开预览并打印</span>
+                </button>
+              </div>
+
+              <p v-if="exportError" class="status-warn">{{ exportError }}</p>
+              <div class="print-callout" role="note">
+                <p class="print-callout-line">
+                  打印时请选 <strong>A4 纸张</strong>
+                </p>
+                <p class="print-callout-line">
+                  缩放务必选 <strong>「实际大小 / 100%」</strong>
+                </p>
+                <p class="print-callout-sub">10 个连续方格实测宽 76 mm</p>
+              </div>
+            </template>
+          </div>
+        </transition>
+      </div>
+    </aside>
+
+    <!-- 中间：A4 申论纸张区域（纸内滚轮缩放，纸外空白区滚轮翻页） -->
+    <section
+      ref="stageRef"
+      class="paper-stage"
+      @wheel.prevent="handleStageWheel"
+    >
+      <div
+        ref="stackRef"
+        class="paper-stack"
+        :class="{ 'is-resetting-zoom': isResettingZoom }"
+        :style="paperTransformStyle"
+      >
+        <!-- 纸张左侧外缘竖长条：上方 4/5 上一页，底部 1/5 红色删除 -->
+        <div
+          v-if="hasPrevPage || canDeleteCurrent"
+          class="edge-strip edge-left"
+          :class="{
+            'is-left-prev-del': hasPrevPage && canDeleteCurrent,
+            'is-left-prev-only': hasPrevPage && !canDeleteCurrent,
+            'is-left-del-only': !hasPrevPage && canDeleteCurrent,
+            'is-hidden': drawDir !== 'none',
+          }"
+          @click.stop
+        >
+          <button
+            v-if="hasPrevPage"
+            type="button"
+            class="edge-hit edge-left-top edge-turn"
+            aria-label="上一页"
+            @click.stop="goPrevPage(false)"
+          >
+            <ChevronLeft class="edge-symbol" :size="20" :stroke-width="2" />
+          </button>
+          <div v-else class="edge-left-empty" />
+
+          <button
+            v-if="canDeleteCurrent"
+            type="button"
+            class="edge-hit edge-left-del"
+            aria-label="删除当前页"
+            @click.stop="removeCurrentPage"
+          >
+            <Trash2 class="edge-symbol" :size="18" :stroke-width="2" />
+          </button>
+        </div>
+
+        <!-- 底层旧纸（抽纸期间同步向反方向微动避让，模拟人手换页） -->
+        <div
+          v-if="underDoc"
+          :key="'under-' + drawAnimKey"
+          class="paper-sheet is-under"
+          :class="{
+            'is-under-shift-left': drawDir === 'right',
+            'is-under-shift-right': drawDir === 'left',
+            'is-fast-draw': fastDraw,
+          }"
+        >
+          <svg
+            class="paper-svg"
+            :viewBox="`0 0 ${SHENLUN.pageW} ${SHENLUN.pageH}`"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <rect :width="SHENLUN.pageW" :height="SHENLUN.pageH" fill="#ffffff" />
+            <path :d="underDoc.innerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.innerOpacity" stroke-width="0.16" />
+            <path :d="underDoc.outerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.outerOpacity" stroke-width="0.24" />
+            <g :fill="activeGridTheme.color" :fill-opacity="activeGridTheme.markerOpacity" font-size="2.0" text-anchor="end">
+              <text
+                v-for="m in underDoc.markers"
+                :key="m.label"
+                :x="m.x"
+                :y="m.y"
+                font-family="system-ui, -apple-system, sans-serif"
+              >
+                {{ m.label }}
+              </text>
+            </g>
+            <g :fill="charFillColor">
+              <path
+                v-for="(slot, idx) in underDoc.slots"
+                :key="idx"
+                v-show="shapes.has(slot.ch)"
+                :d="shapes.get(slot.ch)"
+                :transform="
+                  slot.scale && slot.scale !== 1
+                    ? `translate(${slot.x} ${slot.y}) scale(${slot.scale})`
+                    : `translate(${slot.x} ${slot.y})`
+                "
+              />
+            </g>
+            <text
+              v-if="totalPages > 1"
+              :x="SHENLUN.pageW / 2"
+              y="285.5"
+              text-anchor="middle"
+              fill="#c85a4d"
+              fill-opacity="0.62"
+              font-size="4.2"
+              letter-spacing="0.6"
+              font-family="'STKaiti', 'Songti SC', serif"
+            >
+              — {{ underPageNum }} / {{ totalPages }} —
+            </text>
+          </svg>
+        </div>
+
+        <!-- 被删除纸张的飞出退场层 -->
+        <div
+          v-if="deletingDoc"
+          :key="'del-' + deleteAnimKey"
+          class="paper-sheet is-deleting-sheet"
+        >
+          <svg
+            class="paper-svg"
+            :viewBox="`0 0 ${SHENLUN.pageW} ${SHENLUN.pageH}`"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <rect :width="SHENLUN.pageW" :height="SHENLUN.pageH" fill="#ffffff" />
+            <path :d="deletingDoc.innerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.innerOpacity" stroke-width="0.16" />
+            <path :d="deletingDoc.outerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.outerOpacity" stroke-width="0.24" />
+            <g :fill="activeGridTheme.color" :fill-opacity="activeGridTheme.markerOpacity" font-size="2.0" text-anchor="end">
+              <text
+                v-for="m in deletingDoc.markers"
+                :key="m.label"
+                :x="m.x"
+                :y="m.y"
+                font-family="system-ui, -apple-system, sans-serif"
+              >
+                {{ m.label }}
+              </text>
+            </g>
+            <g :fill="charFillColor">
+              <path
+                v-for="(slot, idx) in deletingDoc.slots"
+                :key="idx"
+                v-show="shapes.has(slot.ch)"
+                :d="shapes.get(slot.ch)"
+                :transform="
+                  slot.scale && slot.scale !== 1
+                    ? `translate(${slot.x} ${slot.y}) scale(${slot.scale})`
+                    : `translate(${slot.x} ${slot.y})`
+                "
+              />
+            </g>
+            <text
+              :x="SHENLUN.pageW / 2"
+              y="285.5"
+              text-anchor="middle"
+              fill="#c85a4d"
+              fill-opacity="0.62"
+              font-size="4.2"
+              letter-spacing="0.6"
+              font-family="'STKaiti', 'Songti SC', serif"
+            >
+              — {{ deletingPageNum }} / {{ totalPages + 1 }} —
+            </text>
+          </svg>
+        </div>
+
+        <!-- 当前活动纸张 -->
+        <div
+          :key="drawAnimKey"
+          class="paper-sheet is-active-sheet"
+          :class="{
+            'is-content-focus': started,
+            'is-zoomed': zoom > 1.001,
+            'is-dragging': isDragging,
+            'is-draw-right': drawDir === 'right',
+            'is-draw-left': drawDir === 'left',
+            'is-fast-draw': fastDraw,
+          }"
+          role="button"
+          tabindex="0"
+          aria-label="点击纸张编辑申论内容"
+          @mousedown="handlePaperMouseDown"
+          @touchstart="handlePaperTouchStart"
+          @touchmove="handlePaperTouchMove"
+          @touchend="handlePaperTouchEnd"
+          @click="handlePaperClick"
+          @wheel.prevent.stop="handlePaperWheel"
+          @keydown.enter.prevent="handlePaperClick"
+          @keydown.space.prevent="handlePaperClick"
+        >
+          <svg
+            class="paper-svg"
+            :viewBox="`0 0 ${SHENLUN.pageW} ${SHENLUN.pageH}`"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <rect :width="SHENLUN.pageW" :height="SHENLUN.pageH" fill="#ffffff" />
+
+            <!-- 格内垂直分隔线 -->
+            <path
+              :d="doc.innerPath"
+              fill="none"
+              :stroke="activeGridTheme.color"
+              :stroke-opacity="activeGridTheme.innerOpacity"
+              stroke-width="0.16"
+            />
+
+            <!-- 每行外框 -->
+            <path
+              :d="doc.outerPath"
+              fill="none"
+              :stroke="activeGridTheme.color"
+              :stroke-opacity="activeGridTheme.outerOpacity"
+              stroke-width="0.24"
+            />
+
+            <!-- 100字..600字 或 700字..1200字 刻度标尺 -->
+            <g :fill="activeGridTheme.color" :fill-opacity="activeGridTheme.markerOpacity" font-size="2.0" text-anchor="end">
+              <text
+                v-for="m in doc.markers"
+                :key="m.label"
+                :x="m.x"
+                :y="m.y"
+                font-family="system-ui, -apple-system, sans-serif"
+              >
+                {{ m.label }}
+              </text>
+            </g>
+
+            <!-- 全描红矢量字形 -->
+            <g :fill="charFillColor">
+              <path
+                v-for="(slot, idx) in doc.slots"
+                :key="idx"
+                v-show="shapes.has(slot.ch)"
+                :d="shapes.get(slot.ch)"
+                :transform="
+                  slot.scale && slot.scale !== 1
+                    ? `translate(${slot.x} ${slot.y}) scale(${slot.scale})`
+                    : `translate(${slot.x} ${slot.y})`
+                "
+              />
+            </g>
+
+            <!-- 纸内底栏试卷式页码（多页时显现，导出 PDF 不包含） -->
+            <text
+              v-if="totalPages > 1"
+              :x="SHENLUN.pageW / 2"
+              y="285.5"
+              text-anchor="middle"
+              fill="#c85a4d"
+              fill-opacity="0.62"
+              font-size="4.2"
+              letter-spacing="0.6"
+              font-family="'STKaiti', 'Songti SC', serif"
+            >
+              — {{ currentIndex + 1 }} / {{ totalPages }} —
+            </text>
+          </svg>
+        </div>
+
+        <!-- 纸张右侧外缘竖长条：上下对齐 A4 长边，无边框渐变呼吸区 -->
+        <div
+          class="edge-strip edge-right"
+          :class="{
+            'is-add-strip': isLastPage && canContinueEssay,
+            'is-add-blue-only': isLastPage && !canContinueEssay,
+            'is-first-hint': started && !hasUsedEdge && isLastPage,
+            'is-hidden': drawDir !== 'none',
+          }"
+          @click.stop
+        >
+          <template v-if="isLastPage">
+            <button
+              type="button"
+              class="edge-hit edge-add-top"
+              aria-label="添加小题练字页"
+              @click.stop="addPage('independent')"
+            >
+              <Plus class="edge-symbol" :size="20" :stroke-width="2.2" />
+            </button>
+            <button
+              v-if="canContinueEssay"
+              type="button"
+              class="edge-hit edge-add-bottom"
+              aria-label="添加大作文续页"
+              @click.stop="addPage('essay')"
+            >
+              <span class="edge-xu">续</span>
+            </button>
+          </template>
+          <button
+            v-else
+            type="button"
+            class="edge-hit edge-turn"
+            aria-label="下一页"
+            @click.stop="goNextPage(false)"
+          >
+            <ChevronRight class="edge-symbol" :size="20" :stroke-width="2" />
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右侧：常驻申论内容与拾萃素材页（外伸书签切换） -->
+    <aside
+      class="right-panel"
+      :aria-hidden="!started"
+      @mousedown="handleRightPanelInteract"
+    >
+      <div class="panel-body">
+        <!-- 左侧外伸书签区：文稿 / 拾萃 / 时政 -->
+        <div class="right-tabs" role="tablist" aria-label="右侧功能书签">
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeRightTab === 'content'"
+            class="right-tab"
+            :class="{ 'is-active': activeRightTab === 'content' }"
+            @click="activeRightTab = 'content'"
+          >
+            <span>文稿</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeRightTab === 'library'"
+            class="right-tab"
+            :class="{ 'is-active': activeRightTab === 'library' }"
+            @click="activeRightTab = 'library'"
+          >
+            <span>拾萃</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeRightTab === 'portals'"
+            class="right-tab"
+            :class="{ 'is-active': activeRightTab === 'portals' }"
+            @click="activeRightTab = 'portals'"
+          >
+            <span>时评</span>
+          </button>
+        </div>
+
+        <!-- 书签 1：文稿 -->
+        <template v-if="activeRightTab === 'content'">
+          <header class="panel-head">
+            <div class="head-meta">
+              <span v-if="totalPages > 1" class="page-tag">
+                第{{ currentIndex + 1 }}页
+              </span>
+              <p class="panel-hint">{{ currentPageLabel }}</p>
+            </div>
+            <div class="head-right">
+              <span class="cell-badge">
+                <template v-if="currentSheet.articlePageCount === 1">
+                  {{ currentSheet.articleTotalUsedCells }} / {{ SHENLUN.capacity }} 格
+                </template>
+                <template v-else>
+                  共 {{ currentSheet.articleTotalUsedCells }} 格
+                </template>
+              </span>
+              <button
+                v-if="canDeleteCurrent"
+                type="button"
+                class="icon-del-btn"
+                title="删除当前页"
+                @click="removeCurrentPage"
+              >
+                <Trash2 :size="14" />
+              </button>
+            </div>
+          </header>
+
+          <textarea
+            ref="textareaRef"
+            v-model="currentText"
+            class="content-input"
+            placeholder="落笔成章，在此粘贴或键入你的申论范文、时评金句与规范表述。&#10;&#10;国考标准二十五格，一页六百字，超出自动顺延续页。"
+            spellcheck="false"
+            @paste="handlePaste"
+          />
+
+          <p v-if="missingChars.length" class="status-warn">
+            以下字符暂缺字形，已在格内留空：{{ missingChars.join(' ') }}
+          </p>
+          <p v-else-if="fontError" class="status-warn">{{ fontError }}</p>
+
+          <div class="content-actions">
+            <button type="button" class="chip-btn" @click="fillSample">
+              <Sparkles :size="14" />
+              <span>填入申论示例</span>
+            </button>
+            <button
+              type="button"
+              class="chip-btn"
+              :disabled="!currentText.trim()"
+              @click="indentParagraphs"
+            >
+              <IndentIncrease :size="14" />
+              <span>段首空两格</span>
+            </button>
+            <button
+              type="button"
+              class="chip-btn is-muted"
+              :disabled="!currentText.length"
+              @click="clearText"
+            >
+              <Eraser :size="14" />
+              <span>清空</span>
+            </button>
+          </div>
+        </template>
+
+        <!-- 书签 2：拾萃（精选考公申论素材库，一键填入练字） -->
+        <template v-else-if="activeRightTab === 'library'">
+          <header class="panel-head">
+            <div class="head-meta">
+              <p class="panel-hint">精选考公时评、金句与规范词，一键入帖</p>
+            </div>
+          </header>
+
+          <div class="material-cats">
+            <button
+              v-for="cat in MATERIAL_CATEGORIES"
+              :key="cat"
+              type="button"
+              class="cat-chip"
+              :class="{ 'is-active': selectedCategory === cat }"
+              @click="selectedCategory = cat"
+            >
+              {{ cat }}
+            </button>
+          </div>
+
+          <div class="material-list">
+            <article
+              v-for="item in filteredMaterials"
+              :key="item.id"
+              class="material-card"
+            >
+              <div class="material-top">
+                <span class="material-title">{{ item.title }}</span>
+                <span class="material-tag">{{ item.tag }}</span>
+              </div>
+              <p class="material-preview">{{ item.content.replace(/　+/g, '').slice(0, 56) }}…</p>
+              <div class="material-foot">
+                <span class="material-words">{{ item.wordHint }}</span>
+                <div class="material-btns">
+                  <button
+                    type="button"
+                    class="mat-btn"
+                    @click="applyMaterial(item, false)"
+                  >
+                    填入本篇
+                  </button>
+                  <button
+                    type="button"
+                    class="mat-btn is-primary"
+                    @click="applyMaterial(item, true)"
+                  >
+                    新开一篇
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+        </template>
+
+        <!-- 书签 3：时政（各大权威时政材料网站直达入口，支持自添/改Logo/左滑删） -->
+        <template v-else>
+          <header class="panel-head">
+            <div class="head-meta">
+              <p class="panel-hint">点击 Logo 可修改，移至末尾可删除</p>
+            </div>
+            <button
+              v-if="portals.length === 0"
+              type="button"
+              class="chip-btn"
+              @click="restoreDefaultPortals"
+            >
+              恢复默认
+            </button>
+          </header>
+
+          <div class="portal-list">
+            <div
+              v-for="site in portals"
+              :key="site.id"
+              class="portal-entry"
+              :class="{ 'is-dragging-card': draggingPortalId === site.id }"
+              draggable="true"
+              @dragstart="handlePortalDragStart($event, site.id)"
+              @dragover.prevent
+              @dragenter.prevent="handlePortalDragEnter(site.id)"
+              @drop.prevent
+              @dragend="handlePortalDragEnd"
+            >
+              <div
+                class="portal-row"
+                :class="{ 'is-revealed': revealedPortalId === site.id }"
+                @mouseleave="revealedPortalId = null"
+              >
+                <!-- 底层红色删除按钮（平时右缘仅露 4px 红色竖条） -->
+                <button
+                  type="button"
+                  class="portal-del-under"
+                  aria-label="删除网站入口"
+                  @click.stop="removePortal(site.id)"
+                >
+                  <Trash2 :size="16" />
+                </button>
+
+                <!-- 前景卡片（鼠标移至尾部热区时向左滑出露出删除按钮） -->
+                <a
+                  :href="site.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="portal-card"
+                >
+                  <button
+                    type="button"
+                    class="portal-logo"
+                    :style="
+                      site.logoImage
+                        ? { background: '#ffffff' }
+                        : { background: site.bg, color: site.accent }
+                    "
+                    title="点击修改 Logo"
+                    @click.prevent.stop="
+                      editingLogoId = editingLogoId === site.id ? null : site.id
+                    "
+                  >
+                    <img
+                      v-if="site.logoImage"
+                      :src="site.logoImage"
+                      :alt="site.name"
+                      draggable="false"
+                      class="portal-logo-img"
+                    />
+                    <span v-else :class="{ 'is-two': site.badgeText.length > 1 }">
+                      {{ site.badgeText }}
+                    </span>
+                  </button>
+
+                  <div class="portal-info">
+                    <div class="portal-name-row">
+                      <span class="portal-name">{{ site.name }}</span>
+                      <span class="portal-tag">{{ site.tag }}</span>
+                    </div>
+                    <p class="portal-desc">{{ site.desc }}</p>
+                  </div>
+
+                  <div
+                    class="portal-tail"
+                    @mouseenter="revealedPortalId = site.id"
+                  >
+                    <ArrowUpRight class="portal-arrow" :size="15" />
+                  </div>
+                </a>
+              </div>
+
+              <!-- 行内 Logo 快捷修改条 -->
+              <div v-if="editingLogoId === site.id" class="logo-editor" @click.stop>
+                <div class="logo-editor-row">
+                  <input
+                    v-model="site.badgeText"
+                    type="text"
+                    maxlength="2"
+                    class="mini-input"
+                    placeholder="印章字"
+                  />
+                  <div class="color-dots">
+                    <button
+                      v-for="c in PORTAL_COLORS"
+                      :key="c"
+                      type="button"
+                      class="color-dot"
+                      :class="{ 'is-active': !site.logoImage && site.bg === c }"
+                      :style="{ background: c }"
+                      @click="
+                        site.logoImage = undefined;
+                        site.bg = c
+                      "
+                    />
+                  </div>
+                </div>
+                <div class="logo-editor-actions">
+                  <label class="upload-logo-btn">
+                    <ImagePlus :size="13" />
+                    <span>上传图片</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      hidden
+                      @change="handlePortalLogoUpload($event, site.id)"
+                    />
+                  </label>
+                  <button
+                    v-if="site.logoImage"
+                    type="button"
+                    class="mini-link-btn"
+                    @click="site.logoImage = undefined"
+                  >
+                    恢复文字
+                  </button>
+                  <button
+                    type="button"
+                    class="mini-link-btn is-done"
+                    @click="editingLogoId = null"
+                  >
+                    完成
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 底部自定义添加入口 -->
+            <div v-if="showAddPortal" class="add-portal-form">
+              <div class="add-portal-preview">
+                <label
+                  class="portal-logo is-editable"
+                  :style="
+                    newPortalImage
+                      ? { background: '#ffffff' }
+                      : { background: newPortalColor, color: '#ffffff' }
+                  "
+                  title="点击上传自定义图片 Logo"
+                >
+                  <img
+                    v-if="newPortalImage"
+                    :src="newPortalImage"
+                    alt="预览"
+                    class="portal-logo-img"
+                  />
+                  <span v-else :class="{ 'is-two': (newPortalBadge || newPortalName.slice(0, 2) || '站').length > 1 }">
+                    {{ newPortalBadge || newPortalName.slice(0, 2) || '站' }}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    @change="handlePortalLogoUpload($event, 'new')"
+                  />
+                </label>
+
+                <div class="add-portal-fields">
+                  <input
+                    v-model="newPortalName"
+                    type="text"
+                    class="portal-field"
+                    placeholder="网站名称（如：半月谈 / 粉笔）"
+                  />
+                  <input
+                    v-model="newPortalUrl"
+                    type="text"
+                    class="portal-field"
+                    placeholder="网址（如：https://...）"
+                    @keydown.enter.prevent="addCustomPortal"
+                  />
+                </div>
+              </div>
+
+              <div class="logo-editor-row">
+                <input
+                  v-model="newPortalBadge"
+                  type="text"
+                  maxlength="2"
+                  class="mini-input"
+                  placeholder="Logo字"
+                />
+                <div class="color-dots">
+                  <button
+                    v-for="c in PORTAL_COLORS"
+                    :key="c"
+                    type="button"
+                    class="color-dot"
+                    :class="{ 'is-active': !newPortalImage && newPortalColor === c }"
+                    :style="{ background: c }"
+                    @click="
+                      newPortalImage = undefined;
+                      newPortalColor = c
+                    "
+                  />
+                </div>
+              </div>
+
+              <div class="add-portal-btns">
+                <button
+                  type="button"
+                  class="mat-btn"
+                  @click="showAddPortal = false"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  class="mat-btn is-primary"
+                  :disabled="!newPortalName.trim() || !newPortalUrl.trim()"
+                  @click="addCustomPortal"
+                >
+                  添加入口
+                </button>
+              </div>
+            </div>
+
+            <button
+              v-else
+              type="button"
+              class="add-portal-trigger"
+              @click="showAddPortal = true"
+            >
+              <Plus :size="15" />
+              <span>添加常用网站</span>
+            </button>
+          </div>
+        </template>
+      </div>
+    </aside>
+
+    <!-- 删页撤回轻提示胶囊（6 秒自动淡出） -->
+    <transition name="toast-rise">
+      <div v-if="undoPageSnapshot" class="undo-toast" role="status">
+        <span>已删除第 {{ undoPageSnapshot.pageNum }} 页</span>
+        <button type="button" class="undo-toast-btn" @click="undoRemovePage">
+          <RotateCcw :size="13" />
+          <span>撤回</span>
+        </button>
+        <button
+          type="button"
+          class="undo-toast-close"
+          aria-label="关闭提示"
+          @click="dismissUndoToast"
+        >
+          <X :size="13" />
+        </button>
+      </div>
+    </transition>
+  </main>
+</template>
