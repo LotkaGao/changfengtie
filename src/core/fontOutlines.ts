@@ -369,6 +369,49 @@ function buildPunctPairPath(font: opentype.Font, c1: string, c2: string, em: num
   return combined
 }
 
+function extractSingleTokenOutline(
+  font: opentype.Font,
+  ch: string,
+  em: number,
+): string | null {
+  const chars = Array.from(ch)
+  if (chars.length > 2 || chars.some((c) => !font.charToGlyphIndex(c))) {
+    return null
+  }
+
+  let path: opentype.Path
+  if (chars.length === 1) {
+    const glyph = font.charToGlyph(ch)
+    const advance = ((glyph.advanceWidth || font.unitsPerEm) * em) / font.unitsPerEm
+    path = glyph.getPath(-advance / 2, em * 0.36, em)
+    if (path.commands.length) {
+      scalePathToBox(path, SHENLUN.cell * 0.44)
+      // 单独的逗号、句号、顿号贴近格子下边线，符合手写稿纸习惯
+      if (BOTTOM_DOT_PUNCT.test(ch)) {
+        const box = path.getBoundingBox()
+        shiftPath(path, 0, 2.65 - box.y2)
+      }
+    }
+  } else if (PUNCT_PAIR_RE.test(ch)) {
+    // 双标点合占一格：保持原字号 100% 大小，按上下左右精准落位
+    path = buildPunctPairPath(font, chars[0], chars[1], em)
+  } else {
+    // 两位数字（如 20、26、50）或序号（如 1.）合占一格，紧凑居中
+    const compactSize = em * 0.84
+    const totalW = font.getAdvanceWidth(ch, compactSize)
+    path = font.getPath(ch, -totalW / 2, compactSize * 0.36, compactSize)
+    if (path.commands.length) {
+      scalePathToBox(path, SHENLUN.cell * 0.44)
+    }
+  }
+
+  if (!path.commands.length) {
+    return null
+  }
+
+  return toCubicPathData(path)
+}
+
 export async function extractCharOutlines(
   docs: ShenlunLayoutResult | ShenlunLayoutResult[],
   fontId: FontId = 'wenkai',
@@ -380,6 +423,7 @@ export async function extractCharOutlines(
   const list = Array.isArray(docs) ? docs : [docs]
   const shapes = new Map<string, string>()
   const missingSet = new Set<string>()
+  const fallbackCandidates = new Set<string>()
   const hasAny = list.some((d) => d.slots.length > 0)
   if (!hasAny) return { shapes, missing: [] }
 
@@ -388,7 +432,7 @@ export async function extractCharOutlines(
 
   for (const doc of list) {
     for (const { ch } of doc.slots) {
-      if (!ch.trim() || shapes.has(ch) || missingSet.has(ch)) continue
+      if (!ch.trim() || shapes.has(ch) || missingSet.has(ch) || fallbackCandidates.has(ch)) continue
 
       const cacheKey = `${fontId}:${ch}`
       const cached = charPathCache.get(cacheKey)
@@ -397,46 +441,40 @@ export async function extractCharOutlines(
         continue
       }
 
-      const chars = Array.from(ch)
-      if (chars.length > 2 || chars.some((c) => !font.charToGlyphIndex(c))) {
-        missingSet.add(ch)
-        continue
-      }
-
-      let path: opentype.Path
-      if (chars.length === 1) {
-        const glyph = font.charToGlyph(ch)
-        const advance = ((glyph.advanceWidth || font.unitsPerEm) * em) / font.unitsPerEm
-        path = glyph.getPath(-advance / 2, em * 0.36, em)
-        if (path.commands.length) {
-          scalePathToBox(path, SHENLUN.cell * 0.44)
-          // 单独的逗号、句号、顿号贴近格子下边线，符合手写稿纸习惯
-          if (BOTTOM_DOT_PUNCT.test(ch)) {
-            const box = path.getBoundingBox()
-            shiftPath(path, 0, 2.65 - box.y2)
-          }
-        }
-      } else if (PUNCT_PAIR_RE.test(ch)) {
-        // 双标点合占一格：保持原字号 100% 大小，按上下左右精准落位
-        path = buildPunctPairPath(font, chars[0], chars[1], em)
+      const data = extractSingleTokenOutline(font, ch, em)
+      if (data) {
+        charPathCache.set(cacheKey, data)
+        shapes.set(ch, data)
+      } else if (fontId !== 'wenkai') {
+        // 用户上传字体或其他字体缺字时，交由默认字体「霞鹜文楷」兜底补全
+        fallbackCandidates.add(ch)
       } else {
-        // 两位数字（如 20、26、50）或序号（如 1.）合占一格，紧凑居中
-        const compactSize = em * 0.84
-        const totalW = font.getAdvanceWidth(ch, compactSize)
-        path = font.getPath(ch, -totalW / 2, compactSize * 0.36, compactSize)
-        if (path.commands.length) {
-          scalePathToBox(path, SHENLUN.cell * 0.44)
+        missingSet.add(ch)
+      }
+    }
+  }
+
+  if (fallbackCandidates.size > 0) {
+    try {
+      const fallbackFont = await loadFont('wenkai')
+      for (const ch of fallbackCandidates) {
+        const wenkaiKey = `wenkai:${ch}`
+        let data: string | null = charPathCache.get(wenkaiKey) ?? null
+        if (!data) {
+          data = extractSingleTokenOutline(fallbackFont, ch, em)
+          if (data) charPathCache.set(wenkaiKey, data)
+        }
+        if (data) {
+          charPathCache.set(`${fontId}:${ch}`, data)
+          shapes.set(ch, data)
+        } else {
+          missingSet.add(ch)
         }
       }
-
-      if (!path.commands.length) {
+    } catch {
+      for (const ch of fallbackCandidates) {
         missingSet.add(ch)
-        continue
       }
-
-      const data = toCubicPathData(path)
-      charPathCache.set(cacheKey, data)
-      shapes.set(ch, data)
     }
   }
 
