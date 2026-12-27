@@ -571,6 +571,7 @@ const centeredTitleSet = new Set<string>()
 const exporting = ref(false)
 const exportingPng = ref(false)
 const exportError = ref('')
+const readyShareFile = ref<{ file: File; label: string; sizeText: string } | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
 const stackRef = ref<HTMLElement | null>(null)
@@ -1915,18 +1916,87 @@ function formatTodayDate(): string {
   return `${y}-${m}-${day}`
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function triggerAnchorDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  // 延长释放时间，避免手机浏览器确认下载弹窗时 blob 链接提前失效
+  setTimeout(() => URL.revokeObjectURL(url), 120000)
+}
+
+function isMobileShareDevice(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
+}
+
+async function deliverExportedFile(blob: Blob, filename: string, mime: string, label: string) {
+  readyShareFile.value = null
+  const file = new File([blob], filename, { type: mime })
+
+  // 手机端优先调用系统原生文件分享（可直发微信真实文件、存储到“文件”或相册，绝不会发出打不开的 blob 链接）
+  if (
+    isMobileShareDevice() &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof navigator.canShare === 'function' &&
+    navigator.canShare({ files: [file] })
+  ) {
+    try {
+      await navigator.share({ files: [file], title: filename })
+      return
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        // 用户主动取消分享面板，同时保留“再次发送/保存”快捷入口
+        readyShareFile.value = { file, label, sizeText: formatFileSize(blob.size) }
+        return
+      }
+      // iOS Safari 异步生成耗时超过手势有效期时会抛 NotAllowedError：
+      // 展示“文件已就绪，点击发送/保存”按钮，用户轻点一下即可 0ms 同步拉起原生文件分享
+      readyShareFile.value = { file, label, sizeText: formatFileSize(blob.size) }
+      return
+    }
+  }
+
+  triggerAnchorDownload(blob, filename)
+}
+
+async function shareReadyFileNow() {
+  const item = readyShareFile.value
+  if (!item) return
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [item.file] })
+    ) {
+      await navigator.share({ files: [item.file], title: item.file.name })
+      return
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') return
+  }
+  triggerAnchorDownload(item.file, item.file.name)
+}
+
 async function downloadPdf() {
-  if (exporting.value) return
+  if (exporting.value || exportingPng.value) return
   exporting.value = true
   try {
     const bytes = await generatePdfBytes()
     const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `长风贴-${totalPages.value}页-${formatTodayDate()}.pdf`
-    a.click()
-    setTimeout(() => URL.revokeObjectURL(url), 5000)
+    const filename = `长风贴-${totalPages.value}页-${formatTodayDate()}.pdf`
+    await deliverExportedFile(blob, filename, 'application/pdf', `矢量 PDF（${totalPages.value} 页）`)
     trackExportSuccess('pdf', totalPages.value)
   } catch (err) {
     exportError.value = err instanceof Error ? err.message : 'PDF 导出失败'
@@ -2046,12 +2116,8 @@ async function downloadPng() {
         })),
       )
       const blob = await renderPageToPngBlob(pageDoc, latestShapes, markerPaths)
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `长风贴-${today}.png`
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(url), 5000)
+      const filename = `长风贴-${today}.png`
+      await deliverExportedFile(blob, filename, 'image/png', '高清 PNG 图片')
     } else {
       const entries: { name: string; data: Uint8Array }[] = []
       for (let i = 0; i < allDocs.length; i++) {
@@ -2072,12 +2138,13 @@ async function downloadPng() {
       }
       const zipBytes = buildStoreZip(entries)
       const zipBlob = new Blob([zipBytes.buffer as ArrayBuffer], { type: 'application/zip' })
-      const url = URL.createObjectURL(zipBlob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `长风贴-${allDocs.length}页-${today}.zip`
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(url), 5000)
+      const filename = `长风贴-${allDocs.length}页-${today}.zip`
+      await deliverExportedFile(
+        zipBlob,
+        filename,
+        'application/zip',
+        `高清 PNG 压缩包（${allDocs.length} 页）`,
+      )
     }
 
     trackExportSuccess('png', allDocs.length)
@@ -2599,6 +2666,21 @@ onBeforeUnmount(() => {
                           : '导出高清 PNG'
                     }}
                   </span>
+                </button>
+              </div>
+
+              <!-- 手机端文件就绪卡片：若 iOS Safari 异步生成后拦截自动分享，轻点此按钮 0ms 同步拉起原生文件分享（直发微信/存文件/存相册） -->
+              <div v-if="readyShareFile" class="ready-share-card" role="status">
+                <div class="ready-share-info">
+                  <strong>{{ readyShareFile.label }} 已生成</strong>
+                  <span>{{ readyShareFile.sizeText }} · 可直接发送微信或存入“文件”</span>
+                </div>
+                <button
+                  type="button"
+                  class="primary-btn ready-share-btn"
+                  @click="shareReadyFileNow"
+                >
+                  发送 / 保存文件
                 </button>
               </div>
 
