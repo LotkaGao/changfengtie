@@ -215,13 +215,10 @@ const initialDraft = loadSavedDraft()
 const initialHints = loadSavedHints()
 const lockedInkDefault = ref<InkDefaultSetting | null>(loadInkDefault())
 
-let nextArticleId = initialDraft
-  ? Math.max(...initialDraft.articles.map((a) => a.id), 1) + 1
-  : 2
-const articles = ref<ArticleItem[]>(
-  initialDraft?.articles ?? [{ id: 1, text: '', extraBlankPages: 0 }],
-)
-const currentIndex = ref(initialDraft?.currentIndex ?? 0)
+let nextArticleId = 2
+// 每次打开网页始终呈现干净空白的申论纸（已保存草稿可在「草稿」书签随时载入）
+const articles = ref<ArticleItem[]>([{ id: 1, text: '', extraBlankPages: 0 }])
+const currentIndex = ref(0)
 
 const started = ref(false)
 const introDismissed = ref(false)
@@ -1353,7 +1350,7 @@ function handleWindowMouseUp() {
   window.removeEventListener('mouseup', handleWindowMouseUp)
 }
 
-// 触屏手势：双指捏合缩放、放大后单指拖动、100% 时单指左右滑动翻页
+// 触屏手势：双指捏合缩放、放大后单指拖动、双击放大/还原、100% 时左右滑翻页、上下滑切换开屏/工作区
 let touchMode: 'none' | 'pan' | 'swipe' | 'pinch' = 'none'
 let touchStartX = 0
 let touchStartY = 0
@@ -1361,6 +1358,69 @@ let touchOriginX = 0
 let touchOriginY = 0
 let pinchStartDist = 0
 let pinchStartZoom = 1
+let lastPaperTapTime = 0
+let lastPaperTapX = 0
+let lastPaperTapY = 0
+let suppressNextPaperClick = false
+
+function animatePaperZoom(targetZoom: number, targetPanX = 0, targetPanY = 0) {
+  isResettingZoom.value = true
+  zoom.value = targetZoom
+  panX.value = targetPanX
+  panY.value = targetPanY
+  if (resetZoomTimer) clearTimeout(resetZoomTimer)
+  resetZoomTimer = setTimeout(() => {
+    isResettingZoom.value = false
+    resetZoomTimer = null
+  }, 280)
+}
+
+function returnToIntro() {
+  if (focusTimer) {
+    clearTimeout(focusTimer)
+    focusTimer = null
+  }
+  started.value = false
+  introDismissed.value = false
+  activeLeftTool.value = null
+  mobileRightOpen.value = false
+  mobileFocusShiftY.value = 0
+  if (zoom.value !== 1 || panX.value !== 0 || panY.value !== 0) {
+    resetZoom(true)
+  }
+}
+
+function enterWorkspace() {
+  if (!introDismissed.value) introDismissed.value = true
+  if (!hasVisitedPaper.value) {
+    hasVisitedPaper.value = true
+    persistHints()
+  }
+  if (zoom.value !== 1 || panX.value !== 0 || panY.value !== 0) {
+    resetZoom(true)
+  }
+  started.value = true
+  activeLeftTool.value = null
+  trackStartEdit('paper')
+  if (activeRightTab.value === 'content' && window.innerWidth > 768) {
+    focusTimer = setTimeout(() => {
+      textareaRef.value?.focus({ preventScroll: true })
+      focusTimer = null
+    }, 260)
+  }
+}
+
+function handleStageClick(e: MouseEvent) {
+  // 电脑端点击纸张上部的空白区域，丝滑回到开屏介绍界面
+  if (window.innerWidth <= 768 || !started.value) return
+  if (e.target !== stageRef.value) return
+  const stackRect = stackRef.value?.getBoundingClientRect()
+  if (!stackRect) return
+  // 纸张上方空白区（以及紧贴顶部上方区域）点击即可复现开屏
+  if (e.clientY < stackRect.top + 8) {
+    returnToIntro()
+  }
+}
 
 function handlePaperTouchStart(e: TouchEvent) {
   if (e.touches.length === 2) {
@@ -1409,15 +1469,65 @@ function handlePaperTouchMove(e: TouchEvent) {
 }
 
 function handlePaperTouchEnd(e: TouchEvent) {
-  if (touchMode === 'pinch' && window.innerWidth <= 768 && zoom.value < 1.01) {
+  const isMobile = window.innerWidth <= 768
+  if (touchMode === 'pinch' && isMobile && zoom.value < 1.01) {
     resetZoom(true)
-  } else if (touchMode === 'swipe' && e.changedTouches.length === 1) {
+  } else if (e.changedTouches.length === 1 && (touchMode === 'swipe' || touchMode === 'pan')) {
     const t = e.changedTouches[0]
     const dx = t.clientX - touchStartX
     const dy = t.clientY - touchStartY
-    if (Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-      if (dx < 0 && !isLastPage.value) goNextPage(false)
-      else if (dx > 0 && hasPrevPage.value) goPrevPage(false)
+    const absX = Math.abs(dx)
+    const absY = Math.abs(dy)
+
+    // 1) 手机端双击纸张：平滑放大至 1.85 倍 / 再次双击恢复默认大小
+    if (isMobile && started.value && absX < 14 && absY < 14) {
+      const now = Date.now()
+      if (
+        now - lastPaperTapTime < 280 &&
+        Math.hypot(t.clientX - lastPaperTapX, t.clientY - lastPaperTapY) < 40
+      ) {
+        lastPaperTapTime = 0
+        suppressNextPaperClick = true
+        if (zoom.value > 1.05) {
+          resetZoom(true)
+        } else {
+          const targetZoom = 1.85
+          const stack = stackRef.value
+          if (stack) {
+            const rect = stack.getBoundingClientRect()
+            const relX = t.clientX - (rect.left + rect.width / 2)
+            const relY = t.clientY - (rect.top + rect.height / 2)
+            const maxPanX = (rect.width * (targetZoom - 1)) / 2
+            const maxPanY = (rect.height * (targetZoom - 1)) / 2
+            const nextPanX = Math.min(maxPanX, Math.max(-maxPanX, -relX * (targetZoom - 1)))
+            const nextPanY = Math.min(maxPanY, Math.max(-maxPanY, -relY * (targetZoom - 1)))
+            animatePaperZoom(targetZoom, nextPanX, nextPanY)
+          } else {
+            animatePaperZoom(targetZoom, 0, 0)
+          }
+        }
+        touchMode = 'none'
+        return
+      }
+      lastPaperTapTime = now
+      lastPaperTapX = t.clientX
+      lastPaperTapY = t.clientY
+    }
+
+    // 2) 100% 缩放态手势：左右滑翻页，手机端上下滑丝滑切换开屏/工作区
+    if (touchMode === 'swipe') {
+      if (isMobile && absY > 44 && absY > absX * 1.3) {
+        if (!started.value && dy < 0) {
+          suppressNextPaperClick = true
+          enterWorkspace()
+        } else if (started.value && !mobileRightOpen.value && !activeLeftTool.value && dy > 0) {
+          suppressNextPaperClick = true
+          returnToIntro()
+        }
+      } else if (started.value && absX > 52 && absX > absY * 1.4) {
+        if (dx < 0 && !isLastPage.value) goNextPage(false)
+        else if (dx > 0 && hasPrevPage.value) goPrevPage(false)
+      }
     }
   }
   touchMode = 'none'
@@ -1426,16 +1536,13 @@ function handlePaperTouchEnd(e: TouchEvent) {
 let focusTimer: ReturnType<typeof setTimeout> | null = null
 
 function handlePaperClick() {
+  if (suppressNextPaperClick) {
+    suppressNextPaperClick = false
+    return
+  }
   if (didDrag) {
     didDrag = false
     return
-  }
-  if (!introDismissed.value) {
-    introDismissed.value = true
-  }
-  if (!hasVisitedPaper.value) {
-    hasVisitedPaper.value = true
-    persistHints()
   }
   if (focusTimer) {
     clearTimeout(focusTimer)
@@ -1453,18 +1560,7 @@ function handlePaperClick() {
     mobileRightOpen.value = false
     return
   }
-  if (zoom.value !== 1 || panX.value !== 0 || panY.value !== 0) {
-    resetZoom(true)
-  }
-  started.value = true
-  activeLeftTool.value = null
-  trackStartEdit('paper')
-  if (activeRightTab.value === 'content' && window.innerWidth > 768) {
-    focusTimer = setTimeout(() => {
-      textareaRef.value?.focus({ preventScroll: true })
-      focusTimer = null
-    }, 260)
-  }
+  enterWorkspace()
 }
 
 function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new') {
@@ -2801,10 +2897,11 @@ onBeforeUnmount(() => {
       </div>
     </aside>
 
-    <!-- 中间：A4 申论纸张区域（纸内滚轮缩放，纸外空白区滚轮翻页） -->
+    <!-- 中间：A4 申论纸张区域（纸内滚轮缩放，纸外空白区滚轮翻页，电脑端点击纸张上方空白区可回到开屏） -->
     <section
       ref="stageRef"
       class="paper-stage"
+      @click="handleStageClick"
       @wheel.prevent="handleStageWheel"
     >
       <!-- 纸面顶部字体加载进度浮层（下载 + 解析两阶段提示，不遮挡操作） -->

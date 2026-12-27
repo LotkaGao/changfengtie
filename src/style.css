@@ -881,6 +881,11 @@ body,
   will-change: transform;
 }
 
+.stage.is-intro .edge-strip {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .stage.is-intro .paper-stage {
   transform: translate3d(0, 39vh, 0);
 }
@@ -3111,7 +3116,12 @@ body,
   }
 
   .stage.is-intro .paper-stage {
-    transform: translate3d(0, 42vh, 0);
+    transform: translate3d(0, 26vh, 0);
+  }
+
+  .stage.is-intro .edge-strip {
+    opacity: 0;
+    pointer-events: none;
   }
 
   /* 工作区纸张完全居中，适当缩小纸张以加宽左右边缘热区（各 36px），便于拇指精准点击 */
