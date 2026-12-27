@@ -23,6 +23,9 @@ import {
   RotateCcw,
   Loader2,
   FileText,
+  Search,
+  Shuffle,
+  Star,
 } from 'lucide-vue-next'
 import {
   GRID_THEMES,
@@ -75,6 +78,8 @@ const PORTALS_STORAGE_KEY = 'shenlun.v1.portals'
 const FONT_ORDER_STORAGE_KEY = 'shenlun.v1.fontOrder'
 const FONT_HIDDEN_STORAGE_KEY = 'shenlun.v1.hiddenFonts'
 const INK_DEFAULT_STORAGE_KEY = 'shenlun.v1.inkDefault'
+const FAV_MATERIALS_STORAGE_KEY = 'shenlun.v1.favMaterials'
+const PRACTICED_MATERIALS_STORAGE_KEY = 'shenlun.v1.practicedMaterials'
 
 interface ArticleItem {
   id: number
@@ -224,6 +229,10 @@ const activeLeftTool = ref<LeftTool | null>(null)
 const mobileRightOpen = ref(false)
 const activeRightTab = ref<RightTab>('content')
 const selectedCategory = ref<string>('全部')
+const materialSearch = ref('')
+const expandedMaterialId = ref<string | null>(null)
+const favoriteMaterialIds = ref<string[]>(loadSavedStringArray(FAV_MATERIALS_STORAGE_KEY))
+const practicedMaterialIds = ref<string[]>(loadSavedStringArray(PRACTICED_MATERIALS_STORAGE_KEY))
 const pendingSavedCustomFont =
   initialDraft?.currentFont?.startsWith('custom-') ? initialDraft.currentFont : null
 const currentFont = ref<FontId>(
@@ -517,11 +526,83 @@ function handlePortalDragEnd() {
 
 const activeGridTheme = computed(() => GRID_THEMES[gridTheme.value])
 
-const filteredMaterials = computed(() =>
-  selectedCategory.value === '全部'
-    ? SHENLUN_MATERIALS
-    : SHENLUN_MATERIALS.filter((m) => m.category === selectedCategory.value),
-)
+const libraryCategories = computed(() => [
+  '全部',
+  '收藏',
+  ...MATERIAL_CATEGORIES.filter((c) => c !== '全部'),
+])
+
+const filteredMaterials = computed(() => {
+  const kw = materialSearch.value.trim().toLowerCase()
+  return SHENLUN_MATERIALS.filter((m) => {
+    if (selectedCategory.value === '收藏') {
+      if (!favoriteMaterialIds.value.includes(m.id)) return false
+    } else if (selectedCategory.value !== '全部' && m.category !== selectedCategory.value) {
+      return false
+    }
+    if (!kw) return true
+    return (
+      m.title.toLowerCase().includes(kw) ||
+      m.content.toLowerCase().includes(kw) ||
+      m.category.toLowerCase().includes(kw) ||
+      m.tag.toLowerCase().includes(kw)
+    )
+  })
+})
+
+function toggleFavoriteMaterial(id: string) {
+  if (favoriteMaterialIds.value.includes(id)) {
+    favoriteMaterialIds.value = favoriteMaterialIds.value.filter((x) => x !== id)
+  } else {
+    favoriteMaterialIds.value = [id, ...favoriteMaterialIds.value]
+  }
+  try {
+    localStorage.setItem(FAV_MATERIALS_STORAGE_KEY, JSON.stringify(favoriteMaterialIds.value))
+  } catch {
+    // 忽略存储限制
+  }
+}
+
+function markMaterialPracticed(id: string) {
+  if (practicedMaterialIds.value.includes(id)) return
+  practicedMaterialIds.value = [id, ...practicedMaterialIds.value]
+  try {
+    localStorage.setItem(
+      PRACTICED_MATERIALS_STORAGE_KEY,
+      JSON.stringify(practicedMaterialIds.value),
+    )
+  } catch {
+    // 忽略存储限制
+  }
+}
+
+function toggleExpandMaterial(id: string) {
+  expandedMaterialId.value = expandedMaterialId.value === id ? null : id
+}
+
+function pickRandomMaterial() {
+  const pool = filteredMaterials.value.length > 0 ? filteredMaterials.value : SHENLUN_MATERIALS
+  if (pool.length === 0) return
+  // 若当前筛选结果为空则自动重置到「全部」
+  if (filteredMaterials.value.length === 0) {
+    selectedCategory.value = '全部'
+    materialSearch.value = ''
+  }
+  const unpracticed = pool.filter(
+    (m) => !practicedMaterialIds.value.includes(m.id) && m.id !== expandedMaterialId.value,
+  )
+  const candidates =
+    unpracticed.length > 0
+      ? unpracticed
+      : pool.filter((m) => m.id !== expandedMaterialId.value)
+  const list = candidates.length > 0 ? candidates : pool
+  const picked = list[Math.floor(Math.random() * list.length)]
+  expandedMaterialId.value = picked.id
+  nextTick(() => {
+    const el = document.querySelector(`[data-material-id="${picked.id}"]`)
+    el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  })
+}
 
 function persistHints() {
   try {
@@ -1387,6 +1468,7 @@ function handlePaperClick() {
 }
 
 function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new') {
+  markMaterialPracticed(item.id)
   trackMaterialUsed(mode, item.category)
   if (mode === 'new') {
     const prevSnapshot = doc.value
@@ -3274,40 +3356,113 @@ onBeforeUnmount(() => {
           </div>
         </template>
 
-        <!-- 书签 2：拾萃（精选考公申论素材库，一键填入练字） -->
+        <!-- 书签 3：拾萃（搜索 + 随练 + 手风琴全文预览 + 收藏/已练标记） -->
         <template v-else-if="activeRightTab === 'library'">
-          <header class="panel-head">
-            <div class="head-meta">
-              <p class="panel-hint">人民日报时评精选 · 共 {{ filteredMaterials.length }} 篇</p>
+          <div class="library-toolbar">
+            <div class="library-search-box">
+              <Search :size="14" class="library-search-icon" />
+              <input
+                v-model="materialSearch"
+                type="text"
+                class="library-search-input"
+                placeholder="搜主题、关键词或金句…"
+              />
+              <button
+                v-if="materialSearch"
+                type="button"
+                class="library-search-clear"
+                aria-label="清空搜索"
+                @click="materialSearch = ''"
+              >
+                <X :size="13" />
+              </button>
             </div>
-          </header>
+            <button
+              type="button"
+              class="library-random-btn"
+              title="随机抽取一篇展开预览"
+              @click="pickRandomMaterial"
+            >
+              <Shuffle :size="13" />
+              <span>随练</span>
+            </button>
+          </div>
 
           <div class="material-cats">
             <button
-              v-for="cat in MATERIAL_CATEGORIES"
+              v-for="cat in libraryCategories"
               :key="cat"
               type="button"
               class="cat-chip"
               :class="{ 'is-active': selectedCategory === cat }"
               @click="selectedCategory = cat"
             >
-              {{ cat }}
+              <span>{{ cat }}</span>
+              <span v-if="cat === '收藏' && favoriteMaterialIds.length" class="cat-count">
+                {{ favoriteMaterialIds.length }}
+              </span>
             </button>
           </div>
 
-          <div class="material-list">
+          <div v-if="filteredMaterials.length === 0" class="draft-empty">
+            <Search v-if="materialSearch" :size="24" :stroke-width="1.5" class="draft-empty-icon" />
+            <Star v-else :size="24" :stroke-width="1.5" class="draft-empty-icon" />
+            <p class="draft-empty-title">
+              {{ selectedCategory === '收藏' ? '暂无收藏素材' : '未找到匹配素材' }}
+            </p>
+            <p class="draft-empty-sub">
+              {{
+                selectedCategory === '收藏'
+                  ? '点击任意素材右上角的星标即可收藏，方便反复临摹'
+                  : '换个关键词试试，或点右上角「随练」抽一篇'
+              }}
+            </p>
+          </div>
+
+          <div v-else class="material-list">
             <article
               v-for="item in filteredMaterials"
               :key="item.id"
+              :data-material-id="item.id"
               class="material-card"
+              :class="{ 'is-expanded': expandedMaterialId === item.id }"
             >
-              <div class="material-top">
-                <span class="material-title">{{ item.title }}</span>
-                <span class="material-tag">{{ item.tag }}</span>
+              <div class="material-head-hit" @click="toggleExpandMaterial(item.id)">
+                <div class="material-top">
+                  <span class="material-title">{{ item.title }}</span>
+                  <div class="material-top-right">
+                    <span
+                      v-if="practicedMaterialIds.includes(item.id)"
+                      class="material-practiced"
+                    >
+                      已练
+                    </span>
+                    <button
+                      type="button"
+                      class="material-star-btn"
+                      :class="{ 'is-fav': favoriteMaterialIds.includes(item.id) }"
+                      :aria-label="favoriteMaterialIds.includes(item.id) ? '取消收藏' : '收藏素材'"
+                      @click.stop="toggleFavoriteMaterial(item.id)"
+                    >
+                      <Star
+                        :size="14"
+                        :fill="favoriteMaterialIds.includes(item.id) ? 'currentColor' : 'none'"
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                <div class="material-subline">
+                  <span class="material-tag">{{ item.tag }}</span>
+                  <span class="material-words">{{ item.wordHint }}</span>
+                  <span v-if="expandedMaterialId !== item.id" class="material-snippet">
+                    {{ item.content.replace(/[\s\u3000]+/g, '') }}
+                  </span>
+                </div>
               </div>
-              <p class="material-preview">{{ item.content.replace(/　+/g, '').slice(0, 56) }}…</p>
-              <div class="material-foot is-tri">
-                <span class="material-words">{{ item.wordHint }}</span>
+
+              <div v-if="expandedMaterialId === item.id" class="material-expanded-body">
+                <div class="material-fulltext">{{ item.content }}</div>
                 <div class="material-btns is-tri">
                   <button
                     type="button"
