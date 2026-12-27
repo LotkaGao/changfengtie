@@ -763,8 +763,136 @@ const activeToolIndex = computed(() =>
 )
 const lastToolIndex = ref(0)
 
-watch(activeToolIndex, (idx) => {
-  if (idx >= 0) lastToolIndex.value = idx
+watch(
+  activeToolIndex,
+  (idx) => {
+    if (idx >= 0) lastToolIndex.value = idx
+  },
+  { flush: 'sync' },
+)
+
+const mobileDockActiveIndex = computed(() => {
+  if (mobileRightOpen.value) return 0
+  if (activeLeftTool.value) {
+    const idx = leftTools.findIndex((t) => t.id === activeLeftTool.value)
+    return idx >= 0 ? idx + 1 : -1
+  }
+  return -1
+})
+const mobileDockLastIndex = ref(0)
+
+watch(
+  mobileDockActiveIndex,
+  (idx) => {
+    if (idx >= 0) mobileDockLastIndex.value = idx
+  },
+  { flush: 'sync' },
+)
+
+// 移动端文稿抽屉可拖动高度（占视口百分比）与光标联动聚焦偏移
+const mobileSheetHeightPct = ref(48)
+const isResizingMobileSheet = ref(false)
+const mobileFocusShiftY = ref(0)
+let sheetDragStartY = 0
+let sheetDragStartPct = 48
+
+function handleSheetDragStart(e: TouchEvent) {
+  if (e.touches.length !== 1) return
+  isResizingMobileSheet.value = true
+  sheetDragStartY = e.touches[0].clientY
+  sheetDragStartPct = mobileSheetHeightPct.value
+}
+
+function handleSheetDragMove(e: TouchEvent) {
+  if (!isResizingMobileSheet.value || e.touches.length !== 1) return
+  const dy = sheetDragStartY - e.touches[0].clientY
+  const deltaPct = (dy / Math.max(320, window.innerHeight)) * 100
+  mobileSheetHeightPct.value = Math.min(78, Math.max(26, sheetDragStartPct + deltaPct))
+  syncMobilePaperFocus()
+}
+
+function handleSheetDragEnd() {
+  isResizingMobileSheet.value = false
+}
+
+function syncMobilePaperFocus() {
+  if (
+    typeof window === 'undefined' ||
+    window.innerWidth > 768 ||
+    !mobileRightOpen.value ||
+    activeRightTab.value !== 'content'
+  ) {
+    mobileFocusShiftY.value = 0
+    return
+  }
+
+  const el = textareaRef.value
+  const cursor = el ? (el.selectionStart ?? 0) : 0
+  const artIdx = currentSheet.value.articleIndex
+  const artLayout = articleLayouts.value[artIdx]
+  if (!artLayout || artLayout.pages.length === 0) {
+    mobileFocusShiftY.value = 0
+    return
+  }
+
+  // 根据光标位置自动切到对应页，并计算该光标在纸面纵向的相对位置 (0..1)
+  let pageInArt = currentSheet.value.pageInArticle
+  let rowFrac = 0.25
+  let matchedPage = artLayout.pages[pageInArt]
+
+  for (let i = 0; i < artLayout.pages.length; i++) {
+    const p = artLayout.pages[i]
+    const s = p.srcStart ?? 0
+    const e = p.srcEnd ?? 0
+    if (cursor >= s && (cursor <= e || i === artLayout.pages.length - 1)) {
+      pageInArt = i
+      matchedPage = p
+      break
+    }
+  }
+
+  // 如果光标落在了同篇文章的另一页，自动翻到那一页
+  if (pageInArt !== currentSheet.value.pageInArticle) {
+    let baseIdx = 0
+    for (let i = 0; i < artIdx; i++) {
+      baseIdx += articleLayouts.value[i].pages.length
+    }
+    currentIndex.value = baseIdx + pageInArt
+  }
+
+  if (matchedPage && matchedPage.slots.length > 0) {
+    const pStart = matchedPage.srcStart ?? 0
+    const pEnd = Math.max(pStart + 1, matchedPage.srcEnd ?? pStart + 1)
+    const ratio = Math.min(1, Math.max(0, (cursor - pStart) / (pEnd - pStart)))
+    const slotIdx = Math.min(
+      matchedPage.slots.length - 1,
+      Math.floor(ratio * matchedPage.slots.length),
+    )
+    const row = matchedPage.slots[slotIdx]?.row ?? 0
+    rowFrac = (row + 0.5) / SHENLUN.rows
+  }
+
+  // 计算上半屏可视区域中心，并将光标所在纸面行居中对齐到上半屏
+  const vh = window.innerHeight
+  const drawerPx = (vh * mobileSheetHeightPct.value) / 100 + 70
+  const topSafe = 48
+  const visibleBottom = Math.max(topSafe + 120, vh - drawerPx)
+  const visibleCenterY = (topSafe + visibleBottom) / 2
+  const stageCenterY = vh / 2
+  const stackH = stackRef.value?.offsetHeight || Math.min(vh * 0.62, ((window.innerWidth - 88) * 297) / 210)
+  // 纸面正文区约占整张 A4 高度的 10%..92%
+  const paperCursorOffsetFromCenter = (0.1 + rowFrac * 0.82 - 0.5) * stackH
+  const rawShift = visibleCenterY - stageCenterY - paperCursorOffsetFromCenter
+  const maxShift = stackH * 0.58
+  mobileFocusShiftY.value = Math.max(-maxShift, Math.min(maxShift, Math.round(rawShift)))
+}
+
+watch([mobileRightOpen, activeRightTab], ([open, tab]) => {
+  if (!open || tab !== 'content') {
+    mobileFocusShiftY.value = 0
+  } else {
+    nextTick(() => syncMobilePaperFocus())
+  }
 })
 
 const currentFontName = computed(
@@ -778,7 +906,7 @@ const charFillColor = computed(() => {
 
 const paperTransformStyle = computed(() => ({
   '--zoom': zoom.value.toFixed(4),
-  transform: `translate3d(${panX.value.toFixed(2)}px, ${panY.value.toFixed(2)}px, 0)`,
+  transform: `translate3d(${panX.value.toFixed(2)}px, ${(panY.value + mobileFocusShiftY.value).toFixed(2)}px, 0)`,
 }))
 
 const activeFontName = computed(() => {
@@ -1709,9 +1837,27 @@ function handlePaste(e: ClipboardEvent) {
   })
 }
 
+function handleTextareaEnter(e: KeyboardEvent) {
+  if (e.isComposing) return
+  const el = textareaRef.value
+  if (!el) return
+  e.preventDefault()
+  const start = el.selectionStart ?? currentText.value.length
+  const end = el.selectionEnd ?? start
+  const val = currentText.value
+  const insert = '\n　　'
+  currentText.value = val.slice(0, start) + insert + val.slice(end)
+  const nextPos = start + insert.length
+  nextTick(() => {
+    el.setSelectionRange(nextPos, nextPos)
+    syncMobilePaperFocus()
+  })
+}
+
 function indentParagraphs() {
   if (!currentText.value.trim()) return
   currentText.value = formatParagraphs(currentText.value, true)
+  nextTick(() => syncMobilePaperFocus())
 }
 
 function clearText() {
@@ -2132,7 +2278,7 @@ onBeforeUnmount(() => {
           <div
             class="rail-indicator"
             :class="{ 'is-visible': activeToolIndex >= 0 }"
-            :style="{ transform: `translateY(${lastToolIndex * 56}px)` }"
+            :style="{ transform: `translate3d(0, ${lastToolIndex * 56}px, 0)` }"
           />
           <button
             v-for="tool in leftTools"
@@ -2279,6 +2425,18 @@ onBeforeUnmount(() => {
                   @change="handleFontFileUpload"
                 />
               </label>
+
+              <details class="font-upload-guide">
+                <summary>手机微信里的字体怎么上传？</summary>
+                <div class="font-guide-body">
+                  <p>
+                    <strong>iOS（苹果）：</strong>在微信打开字体文件 → 右上角「…」→「用其他应用打开」→「存储到“文件”」→ 回到本页点上方上传即可。
+                  </p>
+                  <p>
+                    <strong>Android（安卓）：</strong>在微信打开字体文件 → 右上角「…」→「保存到手机」→ 回到本页点上方上传，在「最近文件」或 <code>Download/WeiXin</code> 中选中即可。
+                  </p>
+                </div>
+              </details>
             </template>
 
             <!-- 2. 描红 -->
@@ -2790,11 +2948,25 @@ onBeforeUnmount(() => {
     <!-- 右侧：常驻申论内容与拾萃素材页（外伸书签切换） -->
     <aside
       class="right-panel"
+      :class="{ 'is-resizing': isResizingMobileSheet }"
+      :style="{ '--mobile-sheet-h': `${mobileSheetHeightPct}%` }"
       :aria-hidden="!started"
       @mousedown="handleRightPanelInteract"
     >
       <div class="panel-body">
-        <!-- 左侧外伸书签区：文稿 / 拾萃 / 时政 -->
+        <!-- 移动端顶部可上下拖动高度把手 -->
+        <div
+          class="mobile-sheet-handle"
+          role="separator"
+          aria-label="上下拖动调整文稿区高度"
+          @touchstart.passive="handleSheetDragStart"
+          @touchmove.prevent="handleSheetDragMove"
+          @touchend.passive="handleSheetDragEnd"
+        >
+          <span class="mobile-sheet-bar" />
+        </div>
+
+        <!-- 左侧外伸书签区：文稿 / 草稿 / 拾萃 / 时评 -->
         <div class="right-tabs" role="tablist" aria-label="右侧功能书签">
           <button
             type="button"
@@ -2883,7 +3055,11 @@ onBeforeUnmount(() => {
             placeholder="落笔成章，在此粘贴或键入你的申论范文、时评金句与规范表述。&#10;&#10;国考标准二十五格，一页六百字，超出自动顺延续页。"
             spellcheck="false"
             @mousedown="handleTextareaMouseDown"
-            @input="trackStartEdit('input')"
+            @keydown.enter="handleTextareaEnter"
+            @focus="syncMobilePaperFocus"
+            @click="syncMobilePaperFocus"
+            @keyup="syncMobilePaperFocus"
+            @input="trackStartEdit('input'); syncMobilePaperFocus()"
             @paste="handlePaste"
           />
 
@@ -2908,10 +3084,11 @@ onBeforeUnmount(() => {
               type="button"
               class="chip-btn"
               :disabled="!currentText.trim()"
+              title="清理异常符号与空行，自动段首空两格（保留居中标题）"
               @click="indentParagraphs"
             >
               <IndentIncrease :size="14" />
-              <span>段首空两格</span>
+              <span>自动排版</span>
             </button>
             <button
               type="button"
@@ -3336,17 +3513,23 @@ onBeforeUnmount(() => {
       </div>
     </aside>
 
-    <!-- 移动端抽屉遮罩 -->
+    <!-- 移动端抽屉遮罩（文稿编辑态保持透明清晰，便于上半屏实时预览纸面） -->
     <transition name="fade-backdrop">
       <div
         v-if="started && (activeLeftTool || mobileRightOpen)"
         class="mobile-sheet-backdrop"
+        :class="{ 'is-clear': mobileRightOpen && activeRightTab === 'content' }"
         @click="closeAllMobileSheets"
       />
     </transition>
 
-    <!-- 移动端底部功能栏（仅 <= 768px 显示） -->
+    <!-- 移动端底部功能栏（仅 <= 768px 显示，带丝滑滑动选中胶囊） -->
     <nav v-if="started" class="mobile-dock" aria-label="移动端工具栏">
+      <div
+        class="mobile-dock-indicator"
+        :class="{ 'is-visible': mobileDockActiveIndex >= 0 }"
+        :style="{ transform: `translate3d(${mobileDockLastIndex * 100}%, 0, 0)` }"
+      />
       <button
         type="button"
         class="mobile-dock-btn"

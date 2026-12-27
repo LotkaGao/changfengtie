@@ -734,6 +734,67 @@ body,
   cursor: wait;
 }
 
+.font-upload-guide {
+  border-radius: 9px;
+  background: #faf9f6;
+  border: 1px solid var(--line);
+  padding: 7px 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.font-upload-guide summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 500;
+  color: var(--ink);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.font-upload-guide summary::-webkit-details-marker {
+  display: none;
+}
+
+.font-upload-guide summary::after {
+  content: '▾';
+  font-size: 11px;
+  color: var(--muted);
+  transition: transform 0.2s ease;
+}
+
+.font-upload-guide[open] summary::after {
+  transform: rotate(180deg);
+}
+
+.font-guide-body {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  line-height: 1.55;
+}
+
+.font-guide-body p {
+  margin: 0;
+}
+
+.font-guide-body strong {
+  color: var(--ink);
+}
+
+.font-guide-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(27, 27, 25, 0.06);
+}
+
 .pop-left-enter-active,
 .pop-left-leave-active {
   transition: opacity 0.24s ease, transform 0.28s cubic-bezier(0.22, 0.85, 0.32, 1);
@@ -766,7 +827,8 @@ body,
   border-radius: 11px;
   background: var(--accent);
   opacity: 0;
-  transition: transform 0.32s var(--ease), opacity 0.2s ease;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+  will-change: transform, opacity;
   pointer-events: none;
 }
 
@@ -783,6 +845,8 @@ body,
   border-radius: 11px;
   background: transparent;
   color: var(--muted);
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1347,6 +1411,7 @@ body,
   border-radius: 12px 0 0 12px;
   background: rgba(246, 244, 239, 0.92);
   color: var(--muted);
+  -webkit-tap-highlight-color: transparent;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1490,6 +1555,7 @@ body,
   color: var(--ink);
   font-size: 12px;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
   transition: background 0.18s ease, border-color 0.18s ease;
 }
 
@@ -2674,6 +2740,7 @@ body,
 .mobile-dock,
 .mobile-sheet-backdrop,
 .mobile-sheet-close,
+.mobile-sheet-handle,
 .mobile-top-status {
   display: none;
 }
@@ -2808,29 +2875,30 @@ body,
     transform: translate3d(0, 42vh, 0);
   }
 
-  /* 工作区纸张完全居中，左右恰好留出 28px 边缘热区，使「纸张 + 左右热区」填满手机宽度 */
+  /* 工作区纸张完全居中，适当缩小纸张以加宽左右边缘热区（各 36px），便于拇指精准点击 */
   .paper-stage {
-    padding: calc(48px + env(safe-area-inset-top)) 28px calc(72px + env(safe-area-inset-bottom));
+    padding: calc(48px + env(safe-area-inset-top)) 42px calc(72px + env(safe-area-inset-bottom));
     touch-action: none;
   }
 
   .stage.is-started .paper-stage,
   .stage.is-started.is-sub-open .paper-stage {
-    --side-used: 56px;
+    --side-used: 88px;
     transform: translate3d(0, 0, 0);
   }
 
   .paper-stack {
     --base-h: min(
-      calc(100dvh - 130px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
-      calc((100vw - 56px) * 297 / 210)
+      calc(100dvh - 140px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
+      calc((100vw - 88px) * 297 / 210)
     );
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  /* 纸张左右边缘热区严格贴在纸张外侧（28px），绝不侵入纸面 */
+  /* 纸张左右边缘热区加宽至 36px，严格贴在纸张外侧、好点且绝不侵入纸面 */
   .edge-strip {
-    width: 28px;
-    opacity: 0.78;
+    width: 36px;
+    opacity: 0.84;
   }
 
   .edge-left {
@@ -2917,7 +2985,7 @@ body,
     transform: translate3d(0, 18px, 0);
   }
 
-  /* 右侧文稿/拾萃/时评面板转为移动端底部抽屉 */
+  /* 右侧文稿/草稿/拾萃/时评面板转为移动端可上下拖动调整高度的底部抽屉 */
   .right-panel {
     position: absolute;
     left: 10px;
@@ -2925,13 +2993,37 @@ body,
     top: auto;
     bottom: calc(70px + env(safe-area-inset-bottom));
     width: auto;
-    height: min(70%, 540px);
+    height: var(--mobile-sheet-h, 48%);
+    min-height: 210px;
+    max-height: 78%;
     padding: 0;
     z-index: 36;
     opacity: 0;
     transform: translate3d(0, 24px, 0);
     pointer-events: none;
-    transition: opacity 0.24s ease, transform 0.28s var(--ease);
+    transition: opacity 0.22s ease, transform 0.26s var(--ease), height 0.16s ease;
+  }
+
+  .right-panel.is-resizing {
+    transition: none;
+  }
+
+  .mobile-sheet-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 0 8px;
+    margin: -6px -14px 0;
+    cursor: ns-resize;
+    touch-action: none;
+    flex-shrink: 0;
+  }
+
+  .mobile-sheet-bar {
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(27, 27, 25, 0.2);
   }
 
   .stage.is-started .right-panel {
@@ -3020,9 +3112,15 @@ body,
     z-index: 32;
     background: rgba(24, 24, 27, 0.22);
     backdrop-filter: blur(2px);
+    transition: background 0.2s ease;
   }
 
-  /* 移动端底部常驻 4 格功能栏（绝对锚定在锁死的视口底部，绝不随手势拖走） */
+  .mobile-sheet-backdrop.is-clear {
+    background: transparent;
+    backdrop-filter: none;
+  }
+
+  /* 移动端底部常驻 4 格功能栏（绝对锚定底部 + 单一黑色滑块平滑移动，零闪烁） */
   .mobile-dock {
     position: absolute;
     left: 10px;
@@ -3041,12 +3139,34 @@ body,
     box-shadow: 0 8px 28px rgba(24, 24, 27, 0.12);
   }
 
+  .mobile-dock-indicator {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    width: calc((100% - 8px) / 4);
+    height: calc(100% - 8px);
+    border-radius: 12px;
+    background: var(--accent);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
+    will-change: transform, opacity;
+  }
+
+  .mobile-dock-indicator.is-visible {
+    opacity: 1;
+  }
+
   .mobile-dock-btn {
+    position: relative;
+    z-index: 1;
     height: 100%;
     border: 0;
     border-radius: 12px;
     background: transparent;
     color: var(--muted);
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -3055,11 +3175,11 @@ body,
     font-size: 11px;
     font-weight: 500;
     cursor: pointer;
-    transition: background 0.18s ease, color 0.18s ease;
+    transition: color 0.2s ease;
   }
 
   .mobile-dock-btn.is-active {
-    background: var(--accent);
+    background: transparent;
     color: #ffffff;
   }
 
