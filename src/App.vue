@@ -572,6 +572,8 @@ const exporting = ref(false)
 const exportingPng = ref(false)
 const exportError = ref('')
 const readyShareFile = ref<{ file: File; label: string; sizeText: string } | null>(null)
+const isWeChatBrowser =
+  typeof navigator !== 'undefined' && /\bMicroMessenger\b/i.test(navigator.userAgent)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
 const stackRef = ref<HTMLElement | null>(null)
@@ -2629,6 +2631,12 @@ onBeforeUnmount(() => {
                   <span>导出页数</span>
                   <strong>共 {{ totalPages }} 页</strong>
                 </div>
+              </div>
+
+              <!-- 微信内置浏览器导出受限贴心提示 -->
+              <div v-if="isWeChatBrowser" class="wechat-export-tip" role="alert">
+                <strong>微信内暂不支持直接导出文件</strong>
+                <p>请点击右上角 <strong>「…」</strong> → 选择 <strong>「在默认浏览器中打开」</strong> 后再下载 PDF 或 PNG。</p>
               </div>
 
               <div class="export-actions">
