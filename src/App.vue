@@ -768,16 +768,61 @@ function handlePortalDragEnd() {
 
 const activeGridTheme = computed(() => GRID_THEMES[gridTheme.value])
 
+const dailyMaterials = ref<ShenlunMaterial[]>([])
+const latestDailyDate = computed(() => dailyMaterials.value[0]?.date ?? '')
+
+async function loadDailyMaterials() {
+  try {
+    const todayKey = formatTodayDate()
+    const res = await fetch(`/daily-materials.json?d=${todayKey}`, { cache: 'no-cache' })
+    if (!res.ok) return
+    const data = await res.json()
+    if (!data || !Array.isArray(data.items)) return
+    const valid: ShenlunMaterial[] = data.items
+      .filter(
+        (item: unknown): item is ShenlunMaterial =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as ShenlunMaterial).id === 'string' &&
+          typeof (item as ShenlunMaterial).title === 'string' &&
+          typeof (item as ShenlunMaterial).content === 'string',
+      )
+      .map((item: ShenlunMaterial) => ({
+        ...item,
+        isDaily: true,
+        tag: item.tag || '每日拾萃',
+      }))
+    dailyMaterials.value = valid
+  } catch {
+    // 静默回退至内置素材库
+  }
+}
+
+function formatShortMaterialDate(dateStr?: string): string {
+  if (!dateStr) return ''
+  const parts = dateStr.split('-')
+  if (parts.length !== 3) return dateStr
+  return `${parts[1]}.${parts[2]}`
+}
+
+const allMaterials = computed<ShenlunMaterial[]>(() => [
+  ...dailyMaterials.value,
+  ...SHENLUN_MATERIALS,
+])
+
 const libraryCategories = computed(() => [
   '全部',
+  ...(dailyMaterials.value.length > 0 ? ['每日'] : []),
   '收藏',
   ...MATERIAL_CATEGORIES.filter((c) => c !== '全部'),
 ])
 
 const filteredMaterials = computed(() => {
   const kw = materialSearch.value.trim().toLowerCase()
-  return SHENLUN_MATERIALS.filter((m) => {
-    if (selectedCategory.value === '收藏') {
+  return allMaterials.value.filter((m) => {
+    if (selectedCategory.value === '每日') {
+      if (!m.isDaily) return false
+    } else if (selectedCategory.value === '收藏') {
       if (!favoriteMaterialIds.value.includes(m.id)) return false
     } else if (selectedCategory.value !== '全部' && m.category !== selectedCategory.value) {
       return false
@@ -823,7 +868,7 @@ function toggleExpandMaterial(id: string) {
 }
 
 function pickRandomMaterial() {
-  const pool = filteredMaterials.value.length > 0 ? filteredMaterials.value : SHENLUN_MATERIALS
+  const pool = filteredMaterials.value.length > 0 ? filteredMaterials.value : allMaterials.value
   if (pool.length === 0) return
   // 若当前筛选结果为空则自动重置到「全部」
   if (filteredMaterials.value.length === 0) {
@@ -2618,6 +2663,7 @@ function handleWindowResize() {
 
 onMounted(() => {
   trackVisit()
+  void loadDailyMaterials()
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', handleWindowResize)
   loadFont('wenkai').catch((err) => {
@@ -3854,11 +3900,14 @@ onBeforeUnmount(() => {
               :key="cat"
               type="button"
               class="cat-chip"
-              :class="{ 'is-active': selectedCategory === cat }"
+              :class="{ 'is-active': selectedCategory === cat, 'is-daily-chip': cat === '每日' }"
               @click="selectedCategory = cat"
             >
               <span>{{ cat }}</span>
-              <span v-if="cat === '收藏' && favoriteMaterialIds.length" class="cat-count">
+              <span v-if="cat === '每日' && dailyMaterials.length" class="cat-count">
+                {{ dailyMaterials.length }}
+              </span>
+              <span v-else-if="cat === '收藏' && favoriteMaterialIds.length" class="cat-count">
                 {{ favoriteMaterialIds.length }}
               </span>
             </button>
@@ -3885,7 +3934,11 @@ onBeforeUnmount(() => {
               :key="item.id"
               :data-material-id="item.id"
               class="material-card"
-              :class="{ 'is-expanded': expandedMaterialId === item.id }"
+              :class="{
+                'is-expanded': expandedMaterialId === item.id,
+                'is-daily': item.isDaily,
+                'is-today-daily': item.isDaily && item.date === latestDailyDate,
+              }"
             >
               <div class="material-head-hit" @click="toggleExpandMaterial(item.id)">
                 <div class="material-top">
@@ -3913,7 +3966,15 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div class="material-subline">
-                  <span class="material-tag">{{ item.tag }}</span>
+                  <span
+                    class="material-tag"
+                    :class="{ 'is-daily-tag': item.isDaily }"
+                  >
+                    <template v-if="item.isDaily && item.date">
+                      {{ formatShortMaterialDate(item.date) }} · {{ item.date === latestDailyDate ? '今日更新' : '每日拾萃' }}
+                    </template>
+                    <template v-else>{{ item.tag }}</template>
+                  </span>
                   <span class="material-words">{{ item.wordHint }}</span>
                   <span v-if="expandedMaterialId !== item.id" class="material-snippet">
                     {{ item.content.replace(/[\s\u3000]+/g, '') }}
@@ -3923,6 +3984,21 @@ onBeforeUnmount(() => {
 
               <div v-if="expandedMaterialId === item.id" class="material-expanded-body">
                 <div class="material-fulltext">{{ item.content }}</div>
+                <div v-if="item.isDaily && item.sourceName" class="material-source-row">
+                  <span>来源：{{ item.sourceName }}</span>
+                  <span v-if="item.date">· {{ item.date }}</span>
+                  <a
+                    v-if="item.sourceUrl"
+                    :href="item.sourceUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="material-source-link"
+                    @click.stop
+                  >
+                    原文
+                    <ArrowUpRight :size="11" />
+                  </a>
+                </div>
                 <div class="material-btns is-tri">
                   <button
                     type="button"

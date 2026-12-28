@@ -1,0 +1,56 @@
+name: 每日拾萃自动更新
+
+on:
+  schedule:
+    # 每天北京时间 07:00（UTC 23:00）自动生成当日申论拾萃素材
+    - cron: '0 23 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '若今日已生成，是否强制重新生成'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: write
+
+jobs:
+  update-daily-materials:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 抓取时政并提炼今日申论素材
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            node scripts/generate-daily-material.mjs --force
+          else
+            node scripts/generate-daily-material.mjs
+          fi
+
+      - name: 提交并推送今日素材
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet public/daily-materials.json; then
+            echo "今日素材无变化，跳过提交。"
+            exit 0
+          fi
+          TODAY=$(TZ='Asia/Shanghai' date +'%Y-%m-%d')
+          git add public/daily-materials.json
+          git commit -m "chore: update daily shenlun material (${TODAY})"
+          git push

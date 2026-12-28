@@ -5,6 +5,10 @@ export interface ShenlunMaterial {
   tag: string
   wordHint: string
   content: string
+  date?: string
+  isDaily?: boolean
+  sourceName?: string
+  sourceUrl?: string
 }
 
 export const MATERIAL_CATEGORIES = [
