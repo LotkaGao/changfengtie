@@ -26,6 +26,8 @@ import {
   Search,
   Shuffle,
   Star,
+  HelpCircle,
+  ChevronDown,
 } from 'lucide-vue-next'
 import {
   GRID_THEMES,
@@ -80,6 +82,11 @@ const FONT_HIDDEN_STORAGE_KEY = 'shenlun.v1.hiddenFonts'
 const INK_DEFAULT_STORAGE_KEY = 'shenlun.v1.inkDefault'
 const FAV_MATERIALS_STORAGE_KEY = 'shenlun.v1.favMaterials'
 const PRACTICED_MATERIALS_STORAGE_KEY = 'shenlun.v1.practicedMaterials'
+const ONBOARDING_STORAGE_KEY = 'shenlun.v1.onboardingDone'
+const PDF_EXPORT_COUNT_STORAGE_KEY = 'shenlun.v1.pdfExportCount'
+
+const ONBOARDING_SAMPLE_TEXT = `　　治国有常，利民为本。民生无小事，枝叶总关情。
+　　把群众的急难愁盼放在心上，以绣花功夫做细做实每一项民生服务，字里行间皆是担当。`
 
 interface ArticleItem {
   id: number
@@ -351,6 +358,244 @@ function toggleLockInkDefault() {
 }
 const hasVisitedPaper = ref(initialHints.visitedPaper)
 const hasUsedEdge = ref(initialHints.usedEdge)
+
+function loadOnboardingDone(): boolean {
+  try {
+    return localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function loadPdfExportCount(): number {
+  try {
+    const raw = localStorage.getItem(PDF_EXPORT_COUNT_STORAGE_KEY)
+    const num = raw ? Number.parseInt(raw, 10) : 0
+    return Number.isFinite(num) && num >= 0 ? num : 0
+  } catch {
+    return 0
+  }
+}
+
+const onboardingDone = ref<boolean>(loadOnboardingDone())
+const pdfExportCount = ref<number>(loadPdfExportCount())
+const showStandaloneGuideEntry = computed(() => pdfExportCount.value < 2)
+const brandMenuOpen = ref(false)
+const tourActive = ref(false)
+const tourStep = ref(0)
+const tourRect = ref<{ top: number; left: number; width: number; height: number } | null>(null)
+const tourViewport = ref({
+  w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+  h: typeof window !== 'undefined' ? window.innerHeight : 800,
+})
+let tourTimer: ReturnType<typeof setTimeout> | null = null
+
+const tourSteps = [
+  {
+    key: 'content',
+    title: '写文稿，或一键选范文',
+    desktopDesc:
+      '在此输入或粘贴申论内容，超 600 字自动续页；左侧书签可随时切换「草稿」「拾萃」范文与「时评」。',
+    mobileDesc: '点击「文稿」粘贴内容或套用「拾萃」范文，超 600 字自动续页，草稿随时保存。',
+  },
+  {
+    key: 'style',
+    title: '换字体，调描红深浅',
+    desktopDesc:
+      '支持切换手写体或上传本地 TTF 字体，自由调节描红浓度与红/黑格线，可固定为默认设置。',
+    mobileDesc:
+      '点击「字体」和「描红」，可切换手写体、上传本地字体，调节描红浓度与红/黑格线。',
+  },
+  {
+    key: 'export',
+    title: '导出 1:1 矢量 PDF',
+    desktopDesc:
+      '国考标准 25×24 格，支持导出 PDF / 高清 PNG 或直接打印；打印时请选 A4 纸与 100% 实际大小。',
+    mobileDesc:
+      '点击「导出」生成国考标准 1:1 矢量 PDF 或高清 PNG，打印时选 A4 纸 100% 实际大小即可。',
+  },
+] as const
+
+const currentTourMeta = computed(() => {
+  const step = tourSteps[tourStep.value] ?? tourSteps[0]
+  const isMobile = tourViewport.value.w <= 768
+  return {
+    title: step.title,
+    desc: isMobile ? step.mobileDesc : step.desktopDesc,
+  }
+})
+
+const tourSpotlightStyle = computed(() => {
+  const r = tourRect.value
+  if (!r) return null
+  const pad = 6
+  return {
+    top: `${Math.max(4, r.top - pad)}px`,
+    left: `${Math.max(4, r.left - pad)}px`,
+    width: `${r.width + pad * 2}px`,
+    height: `${r.height + pad * 2}px`,
+  }
+})
+
+const tourPopoverStyle = computed(() => {
+  const vw = tourViewport.value.w
+  const vh = tourViewport.value.h
+  const isMobile = vw <= 768
+  const cardW = Math.min(300, vw - 28)
+  const r = tourRect.value
+
+  if (!r) {
+    return {
+      width: `${cardW}px`,
+      left: `${Math.round((vw - cardW) / 2)}px`,
+      top: `${Math.round(vh * 0.34)}px`,
+    }
+  }
+
+  if (isMobile) {
+    const center = r.left + r.width / 2
+    const left = Math.max(14, Math.min(vw - cardW - 14, Math.round(center - cardW / 2)))
+    const bottom = Math.max(88, Math.round(vh - r.top + 18))
+    return {
+      width: `${cardW}px`,
+      left: `${left}px`,
+      bottom: `${bottom}px`,
+    }
+  }
+
+  // 桌面端：第 1 步在右侧面板左侧弹出；第 2、3 步在左侧工具栏右侧弹出
+  if (tourStep.value === 0) {
+    const left = Math.max(16, Math.round(r.left - cardW - 22))
+    const top = Math.max(24, Math.min(vh - 230, Math.round(r.top + 72)))
+    return {
+      width: `${cardW}px`,
+      left: `${left}px`,
+      top: `${top}px`,
+    }
+  }
+
+  const left = Math.min(vw - cardW - 16, Math.round(r.left + r.width + 22))
+  const top = Math.max(24, Math.min(vh - 230, Math.round(r.top + r.height / 2 - 90)))
+  return {
+    width: `${cardW}px`,
+    left: `${left}px`,
+    top: `${top}px`,
+  }
+})
+
+function computeUnionRect(selectors: string[]) {
+  const rects = selectors
+    .map((sel) => document.querySelector<HTMLElement>(sel)?.getBoundingClientRect())
+    .filter((rect): rect is DOMRect => Boolean(rect && rect.width > 0 && rect.height > 0))
+  if (!rects.length) return null
+  const top = Math.min(...rects.map((r) => r.top))
+  const left = Math.min(...rects.map((r) => r.left))
+  const right = Math.max(...rects.map((r) => r.right))
+  const bottom = Math.max(...rects.map((r) => r.bottom))
+  return { top, left, width: right - left, height: bottom - top }
+}
+
+function updateTourRect() {
+  if (!tourActive.value || typeof window === 'undefined') return
+  tourViewport.value = { w: window.innerWidth, h: window.innerHeight }
+  const isMobile = window.innerWidth <= 768
+  const stepKey = tourSteps[tourStep.value]?.key
+
+  if (stepKey === 'content') {
+    tourRect.value = computeUnionRect([
+      isMobile ? '[data-tour="mobile-content"]' : '[data-tour="desktop-content"]',
+    ])
+  } else if (stepKey === 'style') {
+    tourRect.value = computeUnionRect(
+      isMobile
+        ? ['[data-tour="mobile-font"]', '[data-tour="mobile-ink"]']
+        : ['[data-tour="desktop-font"]', '[data-tour="desktop-ink"]'],
+    )
+  } else {
+    tourRect.value = computeUnionRect([
+      isMobile ? '[data-tour="mobile-export"]' : '[data-tour="desktop-export"]',
+    ])
+  }
+}
+
+function markOnboardingDone() {
+  if (onboardingDone.value) return
+  onboardingDone.value = true
+  try {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, '1')
+  } catch {
+    // 静默忽略存储限制
+  }
+}
+
+function startOnboardingTour() {
+  brandMenuOpen.value = false
+  activeLeftTool.value = null
+  mobileRightOpen.value = false
+  tourStep.value = 0
+  tourActive.value = true
+  nextTick(() => {
+    requestAnimationFrame(() => {
+      updateTourRect()
+    })
+  })
+}
+
+function openTourManually() {
+  brandMenuOpen.value = false
+  if (tourTimer) {
+    clearTimeout(tourTimer)
+    tourTimer = null
+  }
+  if (!started.value) {
+    enterWorkspace()
+    tourTimer = setTimeout(() => {
+      tourTimer = null
+      startOnboardingTour()
+    }, 520)
+    return
+  }
+  startOnboardingTour()
+}
+
+function nextTourStep() {
+  if (tourStep.value < tourSteps.length - 1) {
+    tourStep.value++
+    nextTick(() => updateTourRect())
+  } else {
+    finishOnboardingTour()
+  }
+}
+
+function prevTourStep() {
+  if (tourStep.value > 0) {
+    tourStep.value--
+    nextTick(() => updateTourRect())
+  }
+}
+
+function finishOnboardingTour() {
+  tourActive.value = false
+  tourRect.value = null
+  markOnboardingDone()
+}
+
+function recordPdfExport() {
+  pdfExportCount.value++
+  try {
+    localStorage.setItem(PDF_EXPORT_COUNT_STORAGE_KEY, String(pdfExportCount.value))
+  } catch {
+    // 静默忽略存储限制
+  }
+}
+
+function toggleBrandMenu() {
+  brandMenuOpen.value = !brandMenuOpen.value
+}
+
+function closeBrandMenu() {
+  brandMenuOpen.value = false
+}
 
 function loadSavedPortals(): PortalItem[] {
   try {
@@ -1399,10 +1644,22 @@ function enterWorkspace() {
   if (zoom.value !== 1 || panX.value !== 0 || panY.value !== 0) {
     resetZoom(true)
   }
+  const shouldRunFirstTour = !onboardingDone.value
+  if (shouldRunFirstTour && !hasAnyTextToSave.value) {
+    articles.value[0].text = ONBOARDING_SAMPLE_TEXT
+  }
   started.value = true
   activeLeftTool.value = null
   trackStartEdit('paper')
-  if (activeRightTab.value === 'content' && window.innerWidth > 768) {
+  if (shouldRunFirstTour) {
+    if (tourTimer) clearTimeout(tourTimer)
+    tourTimer = setTimeout(() => {
+      tourTimer = null
+      if (started.value && !tourActive.value) {
+        startOnboardingTour()
+      }
+    }, 520)
+  } else if (activeRightTab.value === 'content' && window.innerWidth > 768) {
     focusTimer = setTimeout(() => {
       textareaRef.value?.focus({ preventScroll: true })
       focusTimer = null
@@ -2177,6 +2434,7 @@ async function downloadPdf() {
     const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' })
     const filename = `长风贴-${totalPages.value}页-${formatTodayDate()}.pdf`
     await deliverExportedFile(blob, filename, 'application/pdf', `矢量 PDF（${totalPages.value} 页）`)
+    recordPdfExport()
     trackExportSuccess('pdf', totalPages.value)
   } catch (err) {
     exportError.value = err instanceof Error ? err.message : 'PDF 导出失败'
@@ -2199,6 +2457,7 @@ async function printPdf() {
       return
     }
     setTimeout(() => URL.revokeObjectURL(url), 60000)
+    recordPdfExport()
     trackExportSuccess('print', totalPages.value)
   } catch (err) {
     exportError.value = err instanceof Error ? err.message : '准备打印失败'
@@ -2336,14 +2595,31 @@ async function downloadPng() {
 }
 
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && started.value) {
-    collapseToPaper()
+  if (e.key === 'Escape') {
+    if (tourActive.value) {
+      finishOnboardingTour()
+      return
+    }
+    if (brandMenuOpen.value) {
+      closeBrandMenu()
+      return
+    }
+    if (started.value) {
+      collapseToPaper()
+    }
+  }
+}
+
+function handleWindowResize() {
+  if (tourActive.value) {
+    updateTourRect()
   }
 }
 
 onMounted(() => {
   trackVisit()
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('resize', handleWindowResize)
   loadFont('wenkai').catch((err) => {
     fontError.value = err instanceof Error ? err.message : '字体加载失败'
   })
@@ -2357,6 +2633,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('resize', handleWindowResize)
   window.removeEventListener('mousemove', handleWindowMouseMove)
   window.removeEventListener('mouseup', handleWindowMouseUp)
   window.removeEventListener('mousemove', handleTextareaDragMove)
@@ -2370,6 +2647,7 @@ onBeforeUnmount(() => {
   if (undoToastTimer) clearTimeout(undoToastTimer)
   if (draftFeedbackTimer) clearTimeout(draftFeedbackTimer)
   if (titleHintTimer) clearTimeout(titleHintTimer)
+  if (tourTimer) clearTimeout(tourTimer)
 })
 </script>
 
@@ -2383,42 +2661,112 @@ onBeforeUnmount(() => {
       'is-mobile-right-open': started && mobileRightOpen,
     }"
   >
-    <!-- 全页面左上角常驻：白底钢笔 Logo + 长风贴（无拼音） -->
+    <!-- 全页面左上角常驻：白底钢笔 Logo + 长风贴（点击展开二级菜单：新手引导与意见反馈） -->
     <header class="corner-brand" aria-label="长风贴">
-      <div class="corner-logo" aria-hidden="true">
-        <svg
-          class="brand-mark"
-          viewBox="0 0 32 32"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
+      <button
+        type="button"
+        class="corner-brand-btn"
+        :class="{ 'is-open': brandMenuOpen }"
+        :aria-expanded="brandMenuOpen"
+        aria-haspopup="menu"
+        title="点击查看新手引导与意见反馈"
+        @click.stop="toggleBrandMenu"
+      >
+        <div class="corner-logo" aria-hidden="true">
+          <svg
+            class="brand-mark"
+            viewBox="0 0 32 32"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <path
+              d="M16 4.5L23.2 15.8L20.1 23.8H11.9L8.8 15.8L16 4.5Z"
+              stroke="#1b1b19"
+              stroke-width="1.6"
+              stroke-linejoin="round"
+            />
+            <path
+              d="M16 4.5V14.6"
+              stroke="#1b1b19"
+              stroke-width="1.4"
+              stroke-linecap="round"
+            />
+            <circle cx="16" cy="16.4" r="1.7" fill="#c85a4d" />
+            <path
+              d="M11.6 26.8H20.4"
+              stroke="#1b1b19"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-opacity="0.75"
+            />
+          </svg>
+        </div>
+        <span class="corner-brand-cn">长风贴</span>
+        <ChevronDown class="corner-brand-caret" :size="14" :stroke-width="2" />
+      </button>
+
+      <transition name="brand-pop">
+        <div
+          v-if="brandMenuOpen"
+          class="brand-menu"
+          role="menu"
+          aria-label="长风贴菜单"
+          @click.stop
         >
-          <path
-            d="M16 4.5L23.2 15.8L20.1 23.8H11.9L8.8 15.8L16 4.5Z"
-            stroke="#1b1b19"
-            stroke-width="1.6"
-            stroke-linejoin="round"
-          />
-          <path
-            d="M16 4.5V14.6"
-            stroke="#1b1b19"
-            stroke-width="1.4"
-            stroke-linecap="round"
-          />
-          <circle cx="16" cy="16.4" r="1.7" fill="#c85a4d" />
-          <path
-            d="M11.6 26.8H20.4"
-            stroke="#1b1b19"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-opacity="0.75"
-          />
-        </svg>
-      </div>
-      <span class="corner-brand-cn">长风贴</span>
+          <div class="brand-menu-head">
+            <span class="brand-menu-title">长风贴</span>
+            <span class="brand-menu-sub">国考标准 25 格 · 1:1 矢量申论字帖</span>
+          </div>
+
+          <div class="brand-menu-divider" />
+
+          <button
+            type="button"
+            class="brand-menu-item"
+            role="menuitem"
+            @click="openTourManually"
+          >
+            <span class="brand-menu-icon">
+              <HelpCircle :size="15" :stroke-width="1.9" />
+            </span>
+            <span class="brand-menu-copy">
+              <strong>新手引导</strong>
+              <small>3 步快速上手书写与导出</small>
+            </span>
+          </button>
+
+          <a
+            href="https://xhslink.com/o/7Z7XhlXDZ28"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="brand-menu-item is-feedback"
+            role="menuitem"
+            @click="closeBrandMenu"
+          >
+            <span class="xhs-logo-badge" aria-hidden="true">小红书</span>
+            <span class="brand-menu-copy">
+              <strong>意见反馈</strong>
+              <small>提建议或联系作者</small>
+            </span>
+            <ArrowUpRight :size="14" class="brand-menu-arrow" />
+          </a>
+        </div>
+      </transition>
     </header>
 
-    <!-- 移动端顶部右侧轻量状态：页码与缩放重置 -->
-    <div v-if="started && (totalPages > 1 || zoom !== 1)" class="mobile-top-status">
+    <!-- 品牌菜单点击外部关闭遮罩 -->
+    <div
+      v-if="brandMenuOpen"
+      class="brand-menu-backdrop"
+      aria-hidden="true"
+      @click="closeBrandMenu"
+    />
+
+    <!-- 移动端顶部右侧轻量状态：页码、缩放重置与新手引导入口（导出 2 次 PDF 后收纳至左上角品牌菜单） -->
+    <div
+      v-if="started && (totalPages > 1 || zoom !== 1 || showStandaloneGuideEntry)"
+      class="mobile-top-status"
+    >
       <span v-if="totalPages > 1" class="mobile-page-pill">
         {{ currentIndex + 1 }} / {{ totalPages }}
       </span>
@@ -2429,6 +2777,16 @@ onBeforeUnmount(() => {
         @click="resetZoom(true)"
       >
         {{ Math.round(zoom * 100) }}%
+      </button>
+      <button
+        v-if="showStandaloneGuideEntry"
+        type="button"
+        class="mobile-guide-pill"
+        aria-label="重新查看新手引导"
+        @click="openTourManually"
+      >
+        <HelpCircle :size="14" :stroke-width="2" />
+        <span>引导</span>
       </button>
     </div>
 
@@ -2533,6 +2891,7 @@ onBeforeUnmount(() => {
             type="button"
             class="rail-btn"
             :class="{ 'is-active': activeLeftTool === tool.id }"
+            :data-tour="`desktop-${tool.id}`"
             @click="selectLeftTool(tool.id)"
           >
             <Type v-if="tool.id === 'font'" :size="18" :stroke-width="1.8" />
@@ -2542,18 +2901,33 @@ onBeforeUnmount(() => {
           </button>
         </nav>
 
-        <!-- 缩放复位胶囊：独立置于工具栏正下方，不与工具栏合体 -->
-        <transition name="fade-pill">
-          <button
-            v-if="Math.abs(zoom - 1) > 0.01"
-            type="button"
-            class="rail-zoom-pill"
-            title="点击恢复 100%"
-            @click="resetZoom(true)"
-          >
-            {{ Math.round(zoom * 100) }}%
-          </button>
-        </transition>
+        <!-- 工具栏正下方独立胶囊区（微微分开）：新手引导入口（导出 2 次 PDF 后收纳至左上角品牌菜单） + 缩放复位 -->
+        <div class="rail-below-stack">
+          <transition name="fade-pill">
+            <button
+              v-if="showStandaloneGuideEntry"
+              type="button"
+              class="rail-guide-pill"
+              title="重新查看新手引导"
+              @click="openTourManually"
+            >
+              <HelpCircle :size="15" :stroke-width="1.9" />
+              <span>引导</span>
+            </button>
+          </transition>
+
+          <transition name="fade-pill">
+            <button
+              v-if="Math.abs(zoom - 1) > 0.01"
+              type="button"
+              class="rail-zoom-pill"
+              title="点击恢复 100%"
+              @click="resetZoom(true)"
+            >
+              {{ Math.round(zoom * 100) }}%
+            </button>
+          </transition>
+        </div>
 
         <!-- 左侧统一二级面板：字体 / 描红 / 导出 均在左侧展开 -->
         <transition name="pop-left">
@@ -2880,17 +3254,6 @@ onBeforeUnmount(() => {
                 </p>
                 <p class="print-callout-sub">10 个连续方格实测宽 76 mm</p>
               </div>
-
-              <a
-                href="https://xhslink.com/o/7Z7XhlXDZ28"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="xhs-feedback-link"
-              >
-                <span class="xhs-logo-badge" aria-hidden="true">小红书</span>
-                <span class="xhs-feedback-text">意见反馈 · 联系作者</span>
-                <ArrowUpRight :size="14" class="xhs-feedback-arrow" />
-              </a>
             </template>
           </div>
         </transition>
@@ -3222,7 +3585,7 @@ onBeforeUnmount(() => {
       :aria-hidden="!started"
       @mousedown="handleRightPanelInteract"
     >
-      <div class="panel-body">
+      <div class="panel-body" data-tour="desktop-content">
         <!-- 移动端顶部可上下拖动高度把手 -->
         <div
           class="mobile-sheet-handle"
@@ -3876,6 +4239,7 @@ onBeforeUnmount(() => {
         type="button"
         class="mobile-dock-btn"
         :class="{ 'is-active': mobileRightOpen }"
+        data-tour="mobile-content"
         @click="toggleMobileRightSheet"
       >
         <FileText :size="18" :stroke-width="1.8" />
@@ -3887,6 +4251,7 @@ onBeforeUnmount(() => {
         type="button"
         class="mobile-dock-btn"
         :class="{ 'is-active': activeLeftTool === tool.id }"
+        :data-tour="`mobile-${tool.id}`"
         @click="toggleMobileLeftTool(tool.id)"
       >
         <Type v-if="tool.id === 'font'" :size="18" :stroke-width="1.8" />
@@ -3945,6 +4310,69 @@ onBeforeUnmount(() => {
         >
           <X :size="13" />
         </button>
+      </div>
+    </transition>
+    <!-- 3 步聚光灯新手引导 -->
+    <transition name="tour-fade">
+      <div
+        v-if="tourActive"
+        class="tour-layer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="新手引导"
+        @click.stop
+      >
+        <div
+          v-if="tourSpotlightStyle"
+          class="tour-spotlight"
+          :style="tourSpotlightStyle"
+        />
+        <div v-else class="tour-fallback-mask" />
+
+        <div class="tour-popover" :style="tourPopoverStyle">
+          <div class="tour-popover-head">
+            <span class="tour-step-badge">{{ tourStep + 1 }} / {{ tourSteps.length }}</span>
+            <button
+              type="button"
+              class="tour-skip-btn"
+              @click="finishOnboardingTour"
+            >
+              跳过
+            </button>
+          </div>
+
+          <h3 class="tour-title">{{ currentTourMeta.title }}</h3>
+          <p class="tour-desc">{{ currentTourMeta.desc }}</p>
+
+          <div class="tour-footer">
+            <div class="tour-dots" aria-hidden="true">
+              <span
+                v-for="(s, idx) in tourSteps"
+                :key="s.key"
+                class="tour-dot"
+                :class="{ 'is-active': idx === tourStep }"
+              />
+            </div>
+
+            <div class="tour-actions">
+              <button
+                v-if="tourStep > 0"
+                type="button"
+                class="tour-btn is-ghost"
+                @click="prevTourStep"
+              >
+                上一步
+              </button>
+              <button
+                type="button"
+                class="tour-btn is-primary"
+                @click="nextTourStep"
+              >
+                {{ tourStep === tourSteps.length - 1 ? '开始使用' : '下一步' }}
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </transition>
   </main>
