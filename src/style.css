@@ -1,11 +1,6 @@
 @font-face {
-  font-family: 'font-wenkai';
-  src: url('/fonts/wenkai.ttf') format('truetype');
-  font-display: swap;
-}
-@font-face {
-  font-family: 'font-qingsong';
-  src: url('/fonts/qingsong.ttf') format('truetype');
+  font-family: 'font-maoken';
+  src: url('/fonts/maoken.ttf') format('truetype');
   font-display: swap;
 }
 

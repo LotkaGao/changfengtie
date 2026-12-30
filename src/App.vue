@@ -164,7 +164,7 @@ function loadSavedDraft() {
       typeof data.currentFont === 'string' &&
       (FONTS.some((f) => f.id === data.currentFont) || data.currentFont.startsWith('custom-'))
         ? (data.currentFont as FontId)
-        : 'wenkai'
+        : 'maoken'
     const validInk =
       typeof data.ink === 'number' && data.ink >= 15 && data.ink <= 85 ? Math.round(data.ink) : 32
     const validTheme: GridTheme = data.gridTheme === 'mono' ? 'mono' : 'red'
@@ -242,7 +242,7 @@ const practicedMaterialIds = ref<string[]>(loadSavedStringArray(PRACTICED_MATERI
 const pendingSavedCustomFont =
   initialDraft?.currentFont?.startsWith('custom-') ? initialDraft.currentFont : null
 const currentFont = ref<FontId>(
-  pendingSavedCustomFont ? 'wenkai' : (initialDraft?.currentFont ?? 'wenkai'),
+  pendingSavedCustomFont ? 'maoken' : (initialDraft?.currentFont ?? 'maoken'),
 )
 function loadSavedStringArray(key: string): string[] {
   try {
@@ -1269,7 +1269,7 @@ watch([mobileRightOpen, activeRightTab], ([open, tab]) => {
 })
 
 const currentFontName = computed(
-  () => allFonts.value.find((f) => f.id === currentFont.value)?.name ?? '霞鹜文楷',
+  () => allFonts.value.find((f) => f.id === currentFont.value)?.name ?? '猫啃硬笔楷书',
 )
 
 const charFillColor = computed(() => {
@@ -1963,7 +1963,7 @@ function handleDeleteFont(font: FontOption) {
   fontOrder.value = fontOrder.value.filter((id) => id !== font.id)
 
   if (currentFont.value === font.id) {
-    const fallback = allFonts.value[0]?.id ?? 'wenkai'
+    const fallback = allFonts.value[0]?.id ?? 'maoken'
     currentFont.value = fallback
   }
 }
@@ -2352,7 +2352,7 @@ function clearText() {
 
 async function generatePdfBytes(): Promise<Uint8Array> {
   exportError.value = ''
-  await Promise.all([loadFont('wenkai'), loadFont(currentFont.value)])
+  await Promise.all([loadFont('maoken'), loadFont(currentFont.value)])
   const allDocs = pageDocs.value
   const { shapes: latestShapes } = await extractCharOutlines(allDocs, currentFont.value)
 
@@ -2601,7 +2601,7 @@ async function downloadPng() {
   exportingPng.value = true
   exportError.value = ''
   try {
-    await Promise.all([loadFont('wenkai'), loadFont(currentFont.value)])
+    await Promise.all([loadFont('maoken'), loadFont(currentFont.value)])
     const allDocs = pageDocs.value
     const { shapes: latestShapes } = await extractCharOutlines(allDocs, currentFont.value)
     const today = formatTodayDate()
@@ -2687,7 +2687,7 @@ onMounted(() => {
   void loadDailyMaterials()
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', handleWindowResize)
-  loadFont('wenkai').catch((err) => {
+  loadFont('maoken').catch((err) => {
     fontError.value = err instanceof Error ? err.message : '字体加载失败'
   })
   restoreCustomFonts().then((list) => {

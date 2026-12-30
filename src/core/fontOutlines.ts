@@ -2,7 +2,7 @@ import opentype from 'opentype.js'
 import { SHENLUN, type ShenlunLayoutResult } from './shenlunLayout'
 import { deleteFontRecord, listFontRecords, saveFontRecord } from './fontStore'
 
-export type BuiltInFontId = 'wenkai' | 'qingsong'
+export type BuiltInFontId = 'maoken'
 
 export type FontId = BuiltInFontId | `custom-${string}`
 
@@ -17,17 +17,15 @@ export interface FontOption {
 }
 
 export const FONTS: FontOption[] = [
-  { id: 'wenkai', name: '霞鹜文楷', tag: '硬笔推荐', desc: '清晰工整，贴合申论阅卷' },
-  { id: 'qingsong', name: '清松手写体', tag: '硬笔手写', desc: '秀气自然，日常手写感极佳' },
+  { id: 'maoken', name: '猫啃硬笔楷书', tag: '硬笔楷书', desc: '规范工整，贴合申论手写' },
 ]
 
 // 内置字体未压缩精确字节数（用于 CDN 开启压缩或未返回 Content-Length 时兜底计算进度）
 const BUILTIN_FONT_SIZES: Record<BuiltInFontId, number> = {
-  wenkai: 25928940,
-  qingsong: 8921060,
+  maoken: 6394236,
 }
 
-const FONT_CACHE_NAME = 'changfengtie-fonts-v1'
+const FONT_CACHE_NAME = 'changfengtie-fonts-v2'
 
 const fontInstances = new Map<FontId, opentype.Font>()
 const loadingPromises = new Map<FontId, Promise<opentype.Font>>()
@@ -169,7 +167,7 @@ async function writeCachedFontBuffer(url: string, buf: ArrayBuffer): Promise<voi
 }
 
 export async function loadFont(
-  fontId: FontId = 'wenkai',
+  fontId: FontId = 'maoken',
   onProgress?: (pct: number, stage: FontLoadStage) => void,
 ): Promise<opentype.Font> {
   const existing = fontInstances.get(fontId)
@@ -505,7 +503,7 @@ function extractSingleTokenOutline(
 
 export async function extractCharOutlines(
   docs: ShenlunLayoutResult | ShenlunLayoutResult[],
-  fontId: FontId = 'wenkai',
+  fontId: FontId = 'maoken',
   onProgress?: (pct: number, stage: FontLoadStage) => void,
 ): Promise<{
   shapes: Map<string, string>
@@ -536,8 +534,8 @@ export async function extractCharOutlines(
       if (data) {
         charPathCache.set(cacheKey, data)
         shapes.set(ch, data)
-      } else if (fontId !== 'wenkai') {
-        // 用户上传字体或其他字体缺字时，交由默认字体「霞鹜文楷」兜底补全
+      } else if (fontId !== 'maoken') {
+        // 用户上传字体缺字时，交由内置默认字体「猫啃硬笔楷书」兜底补全
         fallbackCandidates.add(ch)
       } else {
         missingSet.add(ch)
@@ -547,13 +545,13 @@ export async function extractCharOutlines(
 
   if (fallbackCandidates.size > 0) {
     try {
-      const fallbackFont = await loadFont('wenkai')
+      const fallbackFont = await loadFont('maoken')
       for (const ch of fallbackCandidates) {
-        const wenkaiKey = `wenkai:${ch}`
-        let data: string | null = charPathCache.get(wenkaiKey) ?? null
+        const fallbackKey = `maoken:${ch}`
+        let data: string | null = charPathCache.get(fallbackKey) ?? null
         if (!data) {
           data = extractSingleTokenOutline(fallbackFont, ch, em)
-          if (data) charPathCache.set(wenkaiKey, data)
+          if (data) charPathCache.set(fallbackKey, data)
         }
         if (data) {
           charPathCache.set(`${fontId}:${ch}`, data)
@@ -573,14 +571,14 @@ export async function extractCharOutlines(
 }
 
 export async function buildRightAlignedLabelPath(text: string, fontSize: number): Promise<string> {
-  const font = await loadFont('wenkai')
+  const font = await loadFont('maoken')
   const width = font.getAdvanceWidth(text, fontSize)
   const path = font.getPath(text, -width, 0, fontSize)
   return toCubicPathData(path)
 }
 
 export async function buildCenteredLabelPath(text: string, fontSize: number): Promise<string> {
-  const font = await loadFont('wenkai')
+  const font = await loadFont('maoken')
   const width = font.getAdvanceWidth(text, fontSize)
   const path = font.getPath(text, -width / 2, 0, fontSize)
   return toCubicPathData(path)
