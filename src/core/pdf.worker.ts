@@ -24,6 +24,8 @@ const MM_TO_PT = 72 / 25.4
 export interface PdfPagePayload {
   doc: ShenlunLayoutResult
   markerPaths: { path: string; x: number; y: number }[]
+  headerRightPath?: { path: string; x: number; y: number }
+  footerLeftPath?: { path: string; x: number; y: number }
   footerPath?: { path: string; x: number; y: number }
 }
 
@@ -120,6 +122,48 @@ self.onmessage = async ({ data }: MessageEvent<PdfExportPayload>) => {
           pushGraphicsState(),
           translate(marker.x * MM_TO_PT, H - marker.y * MM_TO_PT),
           drawObject(page.node.newXObject('Mark', ref)),
+          popGraphicsState(),
+        )
+      }
+
+      // Optional top-right Style A keywords header (e.g. 关键词：县域经济 · 文旅融合)
+      if (item.headerRightPath?.path) {
+        const headerOps = drawSvgPath(item.headerRightPath.path, {
+          x: 0,
+          y: 0,
+          scale: MM_TO_PT,
+          color: markerColor,
+          borderColor: undefined,
+          borderWidth: 0,
+        })
+        const headerRef = pdf.context.register(
+          pdf.context.formXObject(headerOps, { BBox: [-560, -16, 12, 16] }),
+        )
+        page.pushOperators(
+          pushGraphicsState(),
+          translate(item.headerRightPath.x * MM_TO_PT, H - item.headerRightPath.y * MM_TO_PT),
+          drawObject(page.node.newXObject('HeaderRight', headerRef)),
+          popGraphicsState(),
+        )
+      }
+
+      // Optional bottom-left attribution credit (only when authorized/specified)
+      if (item.footerLeftPath?.path) {
+        const leftOps = drawSvgPath(item.footerLeftPath.path, {
+          x: 0,
+          y: 0,
+          scale: MM_TO_PT,
+          color: markerColor,
+          borderColor: undefined,
+          borderWidth: 0,
+        })
+        const leftRef = pdf.context.register(
+          pdf.context.formXObject(leftOps, { BBox: [-12, -16, 260, 16] }),
+        )
+        page.pushOperators(
+          pushGraphicsState(),
+          translate(item.footerLeftPath.x * MM_TO_PT, H - item.footerLeftPath.y * MM_TO_PT),
+          drawObject(page.node.newXObject('FooterLeft', leftRef)),
           popGraphicsState(),
         )
       }

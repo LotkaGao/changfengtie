@@ -42,6 +42,7 @@ import {
 } from './core/shenlunLayout'
 import {
   buildCenteredLabelPath,
+  buildLeftAlignedLabelPath,
   buildRightAlignedLabelPath,
   extractCharOutlines,
   FONTS,
@@ -94,6 +95,8 @@ interface ArticleItem {
   id: number
   text: string
   extraBlankPages: number
+  keywords?: string
+  credit?: string
 }
 
 interface SavedDraftItem {
@@ -136,7 +139,22 @@ interface SheetView {
   articlePageCount: number
   isExtraBlank: boolean
   articleTotalUsedCells: number
+  headerKeywordsLabel: string
+  creditLabel: string
   doc: ShenlunLayoutResult
+}
+
+function formatKeywordsHeader(raw?: string): string {
+  const cleaned = String(raw || '')
+    .replace(/^关键词[：:]\s*/, '')
+    .trim()
+  if (!cleaned) return ''
+  const parts = cleaned
+    .split(/[、，,;；·|\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (!parts.length) return ''
+  return `关键词：${parts.join(' · ')}`
 }
 
 function loadSavedDraft() {
@@ -158,6 +176,8 @@ function loadSavedDraft() {
           typeof a.extraBlankPages === 'number' && a.extraBlankPages >= 0 && a.extraBlankPages <= 10
             ? Math.floor(a.extraBlankPages)
             : 0,
+        keywords: typeof a.keywords === 'string' ? a.keywords.slice(0, 120) : '',
+        credit: typeof a.credit === 'string' ? a.credit.slice(0, 60) : '',
       }))
     if (!validArticles.length) return null
     const savedFont =
@@ -834,7 +854,8 @@ const filteredMaterials = computed(() => {
       m.title.toLowerCase().includes(kw) ||
       m.content.toLowerCase().includes(kw) ||
       m.category.toLowerCase().includes(kw) ||
-      m.tag.toLowerCase().includes(kw)
+      m.tag.toLowerCase().includes(kw) ||
+      (m.keywords?.some((k) => k.toLowerCase().includes(kw)) ?? false)
     )
   })
 })
@@ -1071,6 +1092,8 @@ const flatSheets = computed<SheetView[]>(() => {
   articleLayouts.value.forEach((layout, articleIndex) => {
     const article = articles.value[articleIndex]
     const contentPages = layout.pages.length - article.extraBlankPages
+    const headerLabel = formatKeywordsHeader(article.keywords)
+    const creditLabel = (article.credit || '').trim()
     layout.pages.forEach((pageDoc, pageInArticle) => {
       list.push({
         articleIndex,
@@ -1079,6 +1102,8 @@ const flatSheets = computed<SheetView[]>(() => {
         articlePageCount: layout.pages.length,
         isExtraBlank: pageInArticle >= contentPages,
         articleTotalUsedCells: layout.totalUsedCells,
+        headerKeywordsLabel: pageInArticle === 0 ? headerLabel : '',
+        creditLabel,
         doc: pageDoc,
       })
     })
@@ -1121,6 +1146,16 @@ const currentText = computed({
     const idx = currentSheet.value.articleIndex
     if (articles.value[idx]) {
       articles.value[idx].text = val
+    }
+  },
+})
+
+const currentKeywords = computed({
+  get: () => articles.value[currentSheet.value.articleIndex]?.keywords ?? '',
+  set: (val: string) => {
+    const idx = currentSheet.value.articleIndex
+    if (articles.value[idx]) {
+      articles.value[idx].keywords = val
     }
   },
 })
@@ -1870,6 +1905,8 @@ function handlePaperClick() {
 function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new') {
   markMaterialPracticed(item.id)
   trackMaterialUsed(mode, item.category)
+  const matKeywords = item.keywords?.length ? item.keywords.join(' · ') : ''
+  const matCredit = item.credit?.trim() || ''
   if (mode === 'new') {
     const prevSnapshot = doc.value
     const prevNum = currentIndex.value + 1
@@ -1877,6 +1914,8 @@ function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new'
       id: nextArticleId++,
       text: item.content,
       extraBlankPages: 0,
+      keywords: matKeywords,
+      credit: matCredit,
     })
     activeRightTab.value = 'content'
     nextTick(() => {
@@ -1893,6 +1932,13 @@ function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new'
   if (mode === 'append') {
     const existing = currentText.value.replace(/\s+$/, '')
     currentText.value = existing ? `${existing}\n${item.content}` : item.content
+    const art = articles.value[currentSheet.value.articleIndex]
+    if (art && !art.keywords?.trim() && matKeywords) {
+      art.keywords = matKeywords
+    }
+    if (art && !art.credit?.trim() && matCredit) {
+      art.credit = matCredit
+    }
     activeRightTab.value = 'content'
     if (window.innerWidth > 768) {
       nextTick(() => textareaRef.value?.focus({ preventScroll: true }))
@@ -1900,6 +1946,11 @@ function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new'
     return
   }
   currentText.value = item.content
+  const art = articles.value[currentSheet.value.articleIndex]
+  if (art) {
+    art.keywords = matKeywords
+    art.credit = matCredit
+  }
   activeRightTab.value = 'content'
   if (window.innerWidth > 768) {
     nextTick(() => textareaRef.value?.focus({ preventScroll: true }))
@@ -2039,6 +2090,8 @@ function saveCurrentToDrafts() {
       id: a.id,
       text: a.text,
       extraBlankPages: a.extraBlankPages,
+      keywords: a.keywords,
+      credit: a.credit,
     })),
     currentIndex: currentIndex.value,
     font: currentFont.value,
@@ -2068,6 +2121,8 @@ function loadSavedDraftItem(item: SavedDraftItem) {
     id: idx + 1,
     text: a.text,
     extraBlankPages: a.extraBlankPages,
+    keywords: a.keywords ?? '',
+    credit: a.credit ?? '',
   }))
   nextArticleId = cloned.length + 1
   articles.value = cloned
@@ -2356,20 +2411,35 @@ async function generatePdfBytes(): Promise<Uint8Array> {
   const allDocs = pageDocs.value
   const { shapes: latestShapes } = await extractCharOutlines(allDocs, currentFont.value)
 
+  const allSheets = flatSheets.value
   const pdfPages = await Promise.all(
-    allDocs.map(async (pageDoc, idx) => ({
-      doc: pageDoc,
+    allSheets.map(async (sheet, idx) => ({
+      doc: sheet.doc,
       markerPaths: await Promise.all(
-        pageDoc.markers.map(async (m) => ({
+        sheet.doc.markers.map(async (m) => ({
           path: await buildRightAlignedLabelPath(m.label, 2.0),
           x: m.x,
           y: m.y,
         })),
       ),
+      headerRightPath: sheet.headerKeywordsLabel
+        ? {
+            path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.0),
+            x: SHENLUN.x0 + SHENLUN.cols * SHENLUN.cell,
+            y: 23.2,
+          }
+        : undefined,
+      footerLeftPath: sheet.creditLabel
+        ? {
+            path: await buildLeftAlignedLabelPath(sheet.creditLabel, 3.4),
+            x: SHENLUN.x0,
+            y: 285.5,
+          }
+        : undefined,
       footerPath:
-        allDocs.length > 1
+        allSheets.length > 1
           ? {
-              path: await buildCenteredLabelPath(`— ${idx + 1} / ${allDocs.length} —`, 3.6),
+              path: await buildCenteredLabelPath(`— ${idx + 1} / ${allSheets.length} —`, 3.6),
               x: SHENLUN.pageW / 2,
               y: 285.5,
             }
@@ -2526,6 +2596,8 @@ async function renderPageToPngBlob(
   latestShapes: Map<string, string>,
   markerPaths: { path: string; x: number; y: number }[],
   footerPath?: { path: string; x: number; y: number },
+  headerRightPath?: { path: string; x: number; y: number },
+  footerLeftPath?: { path: string; x: number; y: number },
 ): Promise<Blob> {
   // 200 DPI A4（1654 × 2339 px）：高清锐利无锯齿，纯白底 PNG 单页体积仅约 180–360 KB
   const widthPx = 1654
@@ -2537,6 +2609,14 @@ async function renderPageToPngBlob(
     .filter((m) => m.path)
     .map((m) => `<path d="${m.path}" transform="translate(${m.x} ${m.y})"/>`)
     .join('')
+
+  const headerRightSvg = headerRightPath?.path
+    ? `<path d="${headerRightPath.path}" transform="translate(${headerRightPath.x} ${headerRightPath.y})"/>`
+    : ''
+
+  const footerLeftSvg = footerLeftPath?.path
+    ? `<path d="${footerLeftPath.path}" transform="translate(${footerLeftPath.x} ${footerLeftPath.y})"/>`
+    : ''
 
   const footerSvg = footerPath?.path
     ? `<path d="${footerPath.path}" transform="translate(${footerPath.x} ${footerPath.y})"/>`
@@ -2560,7 +2640,7 @@ async function renderPageToPngBlob(
     `<path d="${pageDoc.innerPath}" fill="none" stroke="${theme.color}" stroke-opacity="${theme.innerOpacity}" stroke-width="${GRID_STROKES.inner}"/>`,
     `<path d="${pageDoc.outerPath}" fill="none" stroke="${theme.color}" stroke-opacity="${theme.outerOpacity}" stroke-width="${GRID_STROKES.outer}"/>`,
     `<path d="${pageDoc.framePath}" fill="none" stroke="${theme.color}" stroke-opacity="${theme.frameOpacity}" stroke-width="${GRID_STROKES.frame}"/>`,
-    `<g fill="${theme.color}" fill-opacity="${theme.markerOpacity}">${markerSvg}${footerSvg}</g>`,
+    `<g fill="${theme.color}" fill-opacity="${theme.markerOpacity}">${markerSvg}${headerRightSvg}${footerLeftSvg}${footerSvg}</g>`,
     `<g fill="${fill}">${slotsSvg}</g>`,
     `</svg>`,
   ].join('')
@@ -2606,8 +2686,10 @@ async function downloadPng() {
     const { shapes: latestShapes } = await extractCharOutlines(allDocs, currentFont.value)
     const today = formatTodayDate()
 
-    if (allDocs.length === 1) {
-      const pageDoc = allDocs[0]
+    const allSheets = flatSheets.value
+    if (allSheets.length === 1) {
+      const sheet = allSheets[0]
+      const pageDoc = sheet.doc
       const markerPaths = await Promise.all(
         pageDoc.markers.map(async (m) => ({
           path: await buildRightAlignedLabelPath(m.label, 2.0),
@@ -2615,13 +2697,35 @@ async function downloadPng() {
           y: m.y,
         })),
       )
-      const blob = await renderPageToPngBlob(pageDoc, latestShapes, markerPaths)
+      const headerRightPath = sheet.headerKeywordsLabel
+        ? {
+            path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.0),
+            x: SHENLUN.x0 + SHENLUN.cols * SHENLUN.cell,
+            y: 23.2,
+          }
+        : undefined
+      const footerLeftPath = sheet.creditLabel
+        ? {
+            path: await buildLeftAlignedLabelPath(sheet.creditLabel, 3.4),
+            x: SHENLUN.x0,
+            y: 285.5,
+          }
+        : undefined
+      const blob = await renderPageToPngBlob(
+        pageDoc,
+        latestShapes,
+        markerPaths,
+        undefined,
+        headerRightPath,
+        footerLeftPath,
+      )
       const filename = `长风贴-${today}.png`
       await deliverExportedFile(blob, filename, 'image/png', '高清 PNG 图片')
     } else {
       const entries: { name: string; data: Uint8Array }[] = []
-      for (let i = 0; i < allDocs.length; i++) {
-        const pageDoc = allDocs[i]
+      for (let i = 0; i < allSheets.length; i++) {
+        const sheet = allSheets[i]
+        const pageDoc = sheet.doc
         const markerPaths = await Promise.all(
           pageDoc.markers.map(async (m) => ({
             path: await buildRightAlignedLabelPath(m.label, 2.0),
@@ -2629,12 +2733,33 @@ async function downloadPng() {
             y: m.y,
           })),
         )
+        const headerRightPath = sheet.headerKeywordsLabel
+          ? {
+              path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.0),
+              x: SHENLUN.x0 + SHENLUN.cols * SHENLUN.cell,
+              y: 23.2,
+            }
+          : undefined
+        const footerLeftPath = sheet.creditLabel
+          ? {
+              path: await buildLeftAlignedLabelPath(sheet.creditLabel, 3.4),
+              x: SHENLUN.x0,
+              y: 285.5,
+            }
+          : undefined
         const footerPath = {
-          path: await buildCenteredLabelPath(`— ${i + 1} / ${allDocs.length} —`, 3.6),
+          path: await buildCenteredLabelPath(`— ${i + 1} / ${allSheets.length} —`, 3.6),
           x: SHENLUN.pageW / 2,
           y: 285.5,
         }
-        const blob = await renderPageToPngBlob(pageDoc, latestShapes, markerPaths, footerPath)
+        const blob = await renderPageToPngBlob(
+          pageDoc,
+          latestShapes,
+          markerPaths,
+          footerPath,
+          headerRightPath,
+          footerLeftPath,
+        )
         const buf = await blob.arrayBuffer()
         entries.push({
           name: `长风贴-第${i + 1}页.png`,
@@ -3595,6 +3720,36 @@ onBeforeUnmount(() => {
               />
             </g>
 
+            <!-- 纸张右上角极简关键词（样式 A：仅首篇首显示，不占正文格，三端 1:1 同步） -->
+            <text
+              v-if="currentSheet.headerKeywordsLabel"
+              :x="SHENLUN.x0 + SHENLUN.cols * SHENLUN.cell"
+              y="23.2"
+              text-anchor="end"
+              :fill="activeGridTheme.color"
+              :fill-opacity="activeGridTheme.markerOpacity"
+              font-size="4.0"
+              letter-spacing="0.25"
+              font-family="'font-maoken', 'STKaiti', 'Songti SC', serif"
+            >
+              {{ currentSheet.headerKeywordsLabel }}
+            </text>
+
+            <!-- 纸张左下角可选出处/署名槽位（仅带署名字段的合作素材显示） -->
+            <text
+              v-if="currentSheet.creditLabel"
+              :x="SHENLUN.x0"
+              y="285.5"
+              text-anchor="start"
+              :fill="activeGridTheme.color"
+              :fill-opacity="activeGridTheme.markerOpacity"
+              font-size="3.4"
+              letter-spacing="0.2"
+              font-family="'font-maoken', 'STKaiti', 'Songti SC', serif"
+            >
+              {{ currentSheet.creditLabel }}
+            </text>
+
             <!-- 纸内底栏试卷式页码（多页时显现，预览与导出 PDF/PNG 同源同步） -->
             <text
               v-if="totalPages > 1"
@@ -3757,6 +3912,25 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </header>
+
+          <div class="keywords-field">
+            <input
+              v-model="currentKeywords"
+              type="text"
+              class="keywords-input"
+              maxlength="120"
+              placeholder="纸张右上角关键词（选填，如：县域经济 · 文旅融合）"
+            />
+            <button
+              v-if="currentKeywords"
+              type="button"
+              class="keywords-clear-btn"
+              aria-label="清空关键词"
+              @click="currentKeywords = ''"
+            >
+              <X :size="12" />
+            </button>
+          </div>
 
           <textarea
             ref="textareaRef"
@@ -4015,6 +4189,10 @@ onBeforeUnmount(() => {
               </div>
 
               <div v-if="expandedMaterialId === item.id" class="material-expanded-body">
+                <div v-if="item.keywords?.length" class="material-kw-row">
+                  <span class="material-kw-label">关键词</span>
+                  <span class="material-kw-text">{{ item.keywords.join(' · ') }}</span>
+                </div>
                 <div class="material-fulltext">{{ item.content }}</div>
                 <div v-if="item.isDaily && item.sourceName" class="material-source-row">
                   <span>来源：{{ item.sourceName }}</span>

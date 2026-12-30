@@ -5,6 +5,8 @@ export interface ShenlunMaterial {
   tag: string
   wordHint: string
   content: string
+  keywords?: string[]
+  credit?: string
   date?: string
   isDaily?: boolean
   sourceName?: string

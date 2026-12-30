@@ -570,6 +570,12 @@ export async function extractCharOutlines(
   return { shapes, missing: Array.from(missingSet) }
 }
 
+export async function buildLeftAlignedLabelPath(text: string, fontSize: number): Promise<string> {
+  const font = await loadFont('maoken')
+  const path = font.getPath(text, 0, 0, fontSize)
+  return toCubicPathData(path)
+}
+
 export async function buildRightAlignedLabelPath(text: string, fontSize: number): Promise<string> {
   const font = await loadFont('maoken')
   const width = font.getAdvanceWidth(text, fontSize)

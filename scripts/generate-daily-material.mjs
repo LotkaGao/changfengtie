@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 /**
- * 每日「拾萃」申论素材自动生成脚本
+ * 每日「拾萃」申论素材自动生成脚本（V2：抓正文 + 蒸馏风格指南 + 两阶段润色 + 关键词提取）
  *
  * 流程：
- * 1. 从权威公开时政 RSS 源拉取最新要闻/时评标题与摘要
- * 2. 过滤已生成过的条目，挑选最贴合申论主题的新闻
- * 3. 调用 OpenAI 兼容大模型 API（默认 DeepSeek）提炼成约 300 字申论规范练字范文
- * 4. 校验格式并写入 public/daily-materials.json（保留最近 30 天）
+ * 1. 从权威公开时政源拉取最新要闻/时评列表（自动识别 GBK / UTF-8 编码）
+ * 2. 过滤已生成过的条目，优先轮换不同申论主题并抓取文章完整正文（不再只看残缺摘要）
+ * 3. 加载离线蒸馏的 scripts/shenlun-style-guide.json（风格圣经 + 抽象句式骨架 + AI禁词表）
+ * 4. 两阶段生成：
+ *    - Stage 1：基于原文事实 + 风格圣经 + 对应主题指南生成 480~560 字申论初稿与核心关键词
+ *    - Stage 2：申论阅卷官自检去 AI 味、校对段首句对仗与字数，输出终稿 JSON
+ * 5. 写入 public/daily-materials.json（保留最近 30 天）
  *
  * 环境变量：
- * - LLM_API_KEY   必填（支持 DeepSeek / 智谱 / 通义千问 / OpenAI 等兼容接口）
+ * - LLM_API_KEY   必填（兼容 DeepSeek / 智谱 / 通义千问 / OpenAI 等接口）
  * - LLM_BASE_URL  可选，默认 https://api.deepseek.com/v1
  * - LLM_MODEL     可选，默认 deepseek-chat
  *
@@ -25,6 +28,7 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = path.resolve(__dirname, '..')
 const OUTPUT_PATH = path.join(ROOT_DIR, 'public', 'daily-materials.json')
+const STYLE_GUIDE_PATH = path.join(__dirname, 'shenlun-style-guide.json')
 const MAX_DAILY_ITEMS = 30
 
 const VALID_CATEGORIES = [
@@ -36,10 +40,33 @@ const VALID_CATEGORIES = [
   '金句规范',
 ]
 
-const RSS_SOURCES = [
-  { name: '人民网观点', url: 'http://www.people.com.cn/rss/opinion.xml' },
-  { name: '人民网时政', url: 'http://www.people.com.cn/rss/politics.xml' },
+// 优先抓实时更新的网页栏目，辅以 RSS 兜底（人民网部分旧 RSS 已停更）
+const HTML_LIST_SOURCES = [
+  {
+    name: '人民网观点',
+    url: 'http://opinion.people.com.cn/GB/8213/index.html',
+    base: 'http://opinion.people.com.cn',
+    linkRe: /<a[^>]+href=["'](\/n1\/202[5-9]\/[^"']+\.html)["'][^>]*>([\s\S]*?)<\/a>/gi,
+  },
+  {
+    name: '人民网评',
+    url: 'http://opinion.people.com.cn/GB/223228/index.html',
+    base: 'http://opinion.people.com.cn',
+    linkRe: /<a[^>]+href=["'](\/n1\/202[5-9]\/[^"']+\.html)["'][^>]*>([\s\S]*?)<\/a>/gi,
+  },
+  {
+    name: '新华网时评',
+    url: 'https://www.news.cn/comments/index.html',
+    base: 'https://www.news.cn',
+    linkRe:
+      /<a[^>]+href=["'](https?:\/\/www\.(?:news\.cn|xinhuanet\.com)\/comments\/202[5-9][^"']+\.html?)["'][^>]*>([\s\S]*?)<\/a>/gi,
+  },
+]
+
+const RSS_FALLBACK_SOURCES = [
   { name: '新华网时政', url: 'http://www.xinhuanet.com/politics/news_politics.xml' },
+  { name: '人民网时政', url: 'http://www.people.com.cn/rss/politics.xml' },
+  { name: '人民网观点', url: 'http://www.people.com.cn/rss/opinion.xml' },
 ]
 
 const SHENLUN_KEYWORDS = [
@@ -61,23 +88,38 @@ const SHENLUN_KEYWORDS = [
   '青年',
   '实干',
   '担当',
+  '作风',
   '乡村',
   '振兴',
   '三农',
+  '县域',
   '文旅',
   '文化',
   '非遗',
   '生态',
   '绿色',
-  '环保',
   '低碳',
-  '高质量发展',
   '改革',
   '法治',
   '服务',
 ]
 
-const SKIP_KEYWORDS = ['体育', '足球', '篮球', '娱乐', '明星', '票房', '天气预报', '地震', '车祸']
+const SKIP_KEYWORDS = [
+  '体育',
+  '足球',
+  '篮球',
+  '娱乐',
+  '明星',
+  '票房',
+  '天气预报',
+  '地震',
+  '车祸',
+  '美股',
+  '油价',
+  '外交',
+  '国防',
+  '军演',
+]
 
 const args = new Set(process.argv.slice(2))
 const DRY_RUN = args.has('--dry-run')
@@ -101,24 +143,52 @@ function getBeijingIsoNow(date = new Date()) {
   return bj.toISOString().replace('Z', '+08:00')
 }
 
-function decodeXmlEntities(str) {
-  return str
+function decodeHtmlEntities(str) {
+  return String(str || '')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
     .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&ldquo;/gi, '“')
+    .replace(/&rdquo;/gi, '”')
+    .replace(/&mdash;/gi, '—')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+async function fetchDecodedText(url, timeoutMs = 12000) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (compatible; ChangfengtieDailyBot/2.0; +https://github.com/LotkaGao/changfengtie)',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      },
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const buf = new Uint8Array(await res.arrayBuffer())
+    const ct = res.headers.get('content-type') || ''
+    const sniffUtf8 = new TextDecoder('utf-8', { fatal: false }).decode(buf.slice(0, 1200))
+    const isGbk =
+      /gb2312|gbk|gb18030/i.test(ct) || /charset\s*=\s*["']?(gb2312|gbk|gb18030)/i.test(sniffUtf8)
+    const decoder = new TextDecoder(isGbk ? 'gb18030' : 'utf-8', { fatal: false })
+    return decoder.decode(buf)
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 function extractTag(block, tag) {
   const re = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i')
   const match = block.match(re)
-  return match ? decodeXmlEntities(match[1]) : ''
+  return match ? decodeHtmlEntities(match[1]) : ''
 }
 
 function parseRssItems(xml, sourceName) {
@@ -128,57 +198,121 @@ function parseRssItems(xml, sourceName) {
     const title = extractTag(raw, 'title')
     const link = extractTag(raw, 'link')
     const description = extractTag(raw, 'description')
-    const pubDate = extractTag(raw, 'pubDate')
     if (!title || title.length < 6) continue
     items.push({
       title,
       link,
       description: description.slice(0, 360),
-      pubDate,
       sourceName,
+      isFreshPage: false,
     })
   }
   return items
 }
 
-async function fetchRssFeeds() {
+async function fetchCandidates() {
   const collected = []
-  for (const src of RSS_SOURCES) {
+  const seen = new Set()
+
+  // 1) 优先抓取日更网页评论列表
+  for (const src of HTML_LIST_SOURCES) {
     try {
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), 12000)
-      const res = await fetch(src.url, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'ChangfengtieDailyBot/1.0 (+https://github.com/LotkaGao/changfengtie)',
-          Accept: 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
-        },
-      })
-      clearTimeout(timer)
-      if (!res.ok) {
-        console.warn(`[warn] ${src.name} 返回 HTTP ${res.status}`)
-        continue
+      const html = await fetchDecodedText(src.url)
+      let count = 0
+      for (const match of html.matchAll(src.linkRe)) {
+        const rawHref = match[1]
+        const title = decodeHtmlEntities(match[2])
+        if (!title || title.length < 8 || title.length > 42) continue
+        const link = rawHref.startsWith('http') ? rawHref : `${src.base}${rawHref}`
+        if (seen.has(link)) continue
+        seen.add(link)
+        collected.push({
+          title,
+          link,
+          description: '',
+          sourceName: src.name,
+          isFreshPage: true,
+        })
+        count++
+        if (count >= 18) break
       }
-      const xml = await res.text()
-      const parsed = parseRssItems(xml, src.name)
-      console.log(`[info] ${src.name} 抓取到 ${parsed.length} 条`)
-      collected.push(...parsed)
+      console.log(`[info] ${src.name} 网页抓取到 ${count} 条`)
     } catch (err) {
-      console.warn(`[warn] ${src.name} 抓取失败:`, err instanceof Error ? err.message : err)
+      console.warn(`[warn] ${src.name} 网页抓取失败:`, err instanceof Error ? err.message : err)
     }
   }
+
+  // 2) RSS 兜底
+  if (collected.length < 6) {
+    for (const src of RSS_FALLBACK_SOURCES) {
+      try {
+        const xml = await fetchDecodedText(src.url)
+        const parsed = parseRssItems(xml, src.name)
+        let added = 0
+        for (const item of parsed) {
+          if (item.link && seen.has(item.link)) continue
+          if (item.link) seen.add(item.link)
+          collected.push(item)
+          added++
+        }
+        console.log(`[info] ${src.name} RSS 兜底抓取到 ${added} 条`)
+      } catch (err) {
+        console.warn(`[warn] ${src.name} RSS 抓取失败:`, err instanceof Error ? err.message : err)
+      }
+    }
+  }
+
   return collected
 }
 
-function scoreCandidate(item) {
+function extractArticleBody(html) {
+  const cleaned = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+
+  const pMatches = [...cleaned.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
+  const paras = pMatches
+    .map((m) => decodeHtmlEntities(m[1]))
+    .filter((p) => {
+      if (p.length < 22) return false
+      if (/^(责编|编辑|来源|分享让更多人看到|推荐阅读|版权声明|新华社|人民网记者)/.test(p)) {
+        return false
+      }
+      if (/Copyright|ICP备|违法和不良信息举报/.test(p)) return false
+      return /[\u4e00-\u9fa5]{12,}/.test(p)
+    })
+
+  return paras.join('\n').slice(0, 3200)
+}
+
+async function fetchFullArticleText(candidate) {
+  if (!candidate.link) return candidate.description || ''
+  try {
+    const html = await fetchDecodedText(candidate.link, 12000)
+    const body = extractArticleBody(html)
+    if (body.length >= 180) {
+      console.log(`[info] 成功抓取原文正文（${body.length} 字）`)
+      return body
+    }
+  } catch (err) {
+    console.warn(`[warn] 抓取原文正文失败，回退摘要:`, err instanceof Error ? err.message : err)
+  }
+  return candidate.description || ''
+}
+
+function scoreCandidate(item, recentCategories) {
   const text = `${item.title} ${item.description}`
   if (SKIP_KEYWORDS.some((kw) => text.includes(kw))) return -100
-  let score = 0
+  let score = item.isFreshPage ? 8 : 0
   for (const kw of SHENLUN_KEYWORDS) {
     if (text.includes(kw)) score += 3
   }
-  if (item.sourceName.includes('观点')) score += 4
-  if (item.description.length >= 40) score += 2
+  if (item.sourceName.includes('评') || item.sourceName.includes('观点')) score += 5
+  // 尽量避免连续多天撞在“科创经济”
+  if (recentCategories[0] === '科创经济' && /AI|人工智能|科技|数智|大模型/.test(text)) {
+    score -= 4
+  }
   return score
 }
 
@@ -195,18 +329,41 @@ async function readExistingStore() {
   return { updatedAt: '', items: [] }
 }
 
+async function readStyleGuide() {
+  const raw = await fs.readFile(STYLE_GUIDE_PATH, 'utf8')
+  return JSON.parse(raw)
+}
+
 function normalizeParagraphs(content) {
   return String(content || '')
     .replace(/\r\n?/g, '\n')
     .replace(/[*#`>_~]/g, '')
     .split('\n')
     .map((line) => line.replace(/^[\s\u3000]+/, '').trim())
-    .filter(Boolean)
+    .filter((line) => line && !/^关键词[：:]/.test(line))
     .map((line) => `　　${line}`)
     .join('\n')
 }
 
-async function generateWithLlm(candidate) {
+function normalizeKeywords(rawKeywords) {
+  const list = Array.isArray(rawKeywords)
+    ? rawKeywords
+    : typeof rawKeywords === 'string'
+      ? rawKeywords.split(/[、，,;；·\s]+/)
+      : []
+  const deduped = []
+  for (const item of list) {
+    const k = String(item || '')
+      .replace(/^关键词[：:]?/, '')
+      .replace(/[《》"'#*]/g, '')
+      .trim()
+    if (!k || k.length < 2 || k.length > 10 || deduped.includes(k)) continue
+    deduped.push(k)
+  }
+  return deduped.slice(0, 6)
+}
+
+async function callLlmJson({ systemPrompt, userPrompt, temperature = 0.45 }) {
   const apiKey = process.env.LLM_API_KEY?.trim()
   if (!apiKey) {
     throw new Error('缺少环境变量 LLM_API_KEY，请在 GitHub Secrets 或本地环境中配置后再运行。')
@@ -217,25 +374,6 @@ async function generateWithLlm(candidate) {
   )
   const model = process.env.LLM_MODEL?.trim() || 'deepseek-chat'
 
-  const systemPrompt = [
-    '你是一位资深公考申论教研员，擅长将权威时政新闻提炼为严谨、凝练、适合临摹练字的申论规范范文。',
-    '要求：',
-    '1. 严格基于提供的权威新闻事实，不编造数据、人名、政策文件名称；',
-    '2. 全文 3 个自然段，总字数严格控制在 270~330 个汉字之间（含标点约 300 字），便于在 600 格申论纸上清晰练字；',
-    '3. 行文规范大气，句式工整，有申论得分金句，绝不使用 Markdown 符号、项目符号或表情符号；',
-    `4. category 只能从以下 6 项中选 1 个：${VALID_CATEGORIES.join('、')}；`,
-    '5. 仅输出合法 JSON，格式为：{"title":"不超过18字的精炼标题","category":"分类","content":"第一段\\n第二段\\n第三段"}。',
-  ].join('\n')
-
-  const userPrompt = [
-    `新闻来源：${candidate.sourceName}`,
-    `新闻标题：${candidate.title}`,
-    candidate.description ? `新闻摘要：${candidate.description}` : '',
-    '请据此提炼 1 篇今日申论练字范文，按要求返回纯 JSON。',
-  ]
-    .filter(Boolean)
-    .join('\n')
-
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -244,7 +382,7 @@ async function generateWithLlm(candidate) {
     },
     body: JSON.stringify({
       model,
-      temperature: 0.4,
+      temperature,
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: systemPrompt },
@@ -264,17 +402,88 @@ async function generateWithLlm(candidate) {
   if (!jsonMatch) {
     throw new Error(`LLM 未返回有效 JSON: ${rawText.slice(0, 200)}`)
   }
-  const parsed = JSON.parse(jsonMatch[0])
+  return JSON.parse(jsonMatch[0])
+}
 
-  const title = String(parsed.title || candidate.title)
+async function generateWithTwoStageWorkflow(candidate, fullText, styleGuide) {
+  const styleRulesText = styleGuide.styleBible.map((r, i) => `${i + 1}. ${r}`).join('\n')
+  const framesText = [
+    `分论点段首句骨架：${styleGuide.rhetoricalFrames.topicSentence.join(' / ')}`,
+    `辨析破立骨架：${styleGuide.rhetoricalFrames.contrastAndDefinition.join(' / ')}`,
+    `对策展开骨架：${styleGuide.rhetoricalFrames.actionParallelism.join(' / ')}`,
+    `结尾升华骨架：${styleGuide.rhetoricalFrames.closingElevation.join(' / ')}`,
+  ].join('\n')
+  const bannedText = styleGuide.bannedClichés.join('、')
+  const normativeText = [
+    ...(styleGuide.normativePhrases?.governanceAndPeople ?? []),
+    ...(styleGuide.normativePhrases?.actionAndMethodology ?? []),
+  ].join('、')
+
+  // Stage 1：结合完整原文与蒸馏风格圣经生成初稿
+  const draftSystem = [
+    '你是一位资深省直机关公考申论名师，擅长将人民日报/新华社时评提炼改造为适合考生临摹背诵的高分申论范文。',
+    '',
+    '【核心风格规范】',
+    styleRulesText,
+    '',
+    '【可灵活化用的抽象句式骨架（学写法不照搬）】',
+    framesText,
+    '',
+    normativeText ? `【可按语境自然选用的申论高频四字规范词（忌生硬堆砌）】${normativeText}` : '',
+    '',
+    `【严禁出现的 AI 味空话】${bannedText}`,
+    '',
+    `【分类限定】category 只能从以下 6 项中选 1 个：${VALID_CATEGORIES.join('、')}`,
+    '【输出格式】仅输出合法 JSON：{"title":"10~18字标题","category":"分类","keywords":["核心词1","核心词2","核心词3"],"content":"第一段\\n第二段\\n第三段\\n第四段"}',
+    '注意：content 中不要包含标题行、不要包含“关键词：”行、不要使用 Markdown 或项目符号，总汉字数（含标点）严格控制在 470~550 字之间。',
+  ].join('\n')
+
+  const draftUser = [
+    `权威来源：${candidate.sourceName}`,
+    `原文标题：${candidate.title}`,
+    fullText ? `原文正文：\n${fullText}` : '（未获取到正文，请围绕标题严谨提炼，不编造具体数字与案例）',
+    '\n请忠实基于原文事实与好句，完成第一稿高分申论练字范文。',
+  ].join('\n')
+
+  console.log('[stage 1] 正在生成申论初稿...')
+  const draft = await callLlmJson({
+    systemPrompt: draftSystem,
+    userPrompt: draftUser,
+    temperature: 0.5,
+  })
+
+  // Stage 2：申论阅卷组长自检润色（去 AI 味 + 校验对仗 + 控字数）
+  const polishSystem = [
+    '你是公考申论阅卷组长，请对下面这篇申论初稿做终审润色，直接输出修改后的纯 JSON。',
+    '【逐项核查清单】',
+    `1. 彻底清除任何 AI 味套话（包括但不限于：${bannedText}），替换为具体、有力、接地气的申论表达；`,
+    '2. 检查每个主体段的第一句：必须为高度工整对称的分论点句（如“四字引领 + 动宾落脚。”），一眼可读出文章骨架；',
+    '3. 检查论据与事实：不能凭空编造原文没有的数据或政策名；',
+    '4. 检查篇幅：4~5 个自然段，正文（不含空格换行）严格落在 460~560 字之间，以便完美铺满单页 600 格申论纸；',
+    '5. 检查 keywords：提炼 3~5 个最核心的申论考点词，且绝不把“关键词：”写进 content 正文。',
+    '【输出格式】保持严格 JSON：{"title":"...","category":"...","keywords":["..."],"content":"..."}',
+  ].join('\n')
+
+  const polishUser = `【初稿 JSON】\n${JSON.stringify(draft, null, 2)}`
+
+  console.log('[stage 2] 正在执行去 AI 味自检润色...')
+  const polished = await callLlmJson({
+    systemPrompt: polishSystem,
+    userPrompt: polishUser,
+    temperature: 0.3,
+  })
+
+  const finalObj = polished?.content ? polished : draft
+  const title = String(finalObj.title || candidate.title)
     .replace(/[《》"'#*]/g, '')
     .trim()
     .slice(0, 22)
-  const category = VALID_CATEGORIES.includes(parsed.category) ? parsed.category : '基层民生'
-  const content = normalizeParagraphs(parsed.content)
+  const category = VALID_CATEGORIES.includes(finalObj.category) ? finalObj.category : '基层民生'
+  const keywords = normalizeKeywords(finalObj.keywords)
+  const content = normalizeParagraphs(finalObj.content)
   const charCount = content.replace(/[\s\u3000]+/g, '').length
 
-  if (charCount < 140) {
+  if (charCount < 220) {
     throw new Error(`生成正文过短（${charCount} 字），已中止写入。`)
   }
 
@@ -282,6 +491,7 @@ async function generateWithLlm(candidate) {
   return {
     title,
     category,
+    keywords,
     content,
     wordHint: `约 ${roundedWords} 字`,
   }
@@ -290,30 +500,33 @@ async function generateWithLlm(candidate) {
 async function main() {
   const today = getBeijingDateString()
   const store = await readExistingStore()
+  const styleGuide = await readStyleGuide()
 
   if (!FORCE && store.items.some((item) => item.date === today)) {
     console.log(`[skip] ${today} 的每日拾萃已存在（如需覆盖请加 --force）。`)
     return
   }
 
-  const feeds = await fetchRssFeeds()
-  if (feeds.length === 0) {
+  const candidates = await fetchCandidates()
+  if (candidates.length === 0) {
     throw new Error('所有权威时政源均未能拉取到数据，请稍后重试。')
   }
 
   const usedUrls = new Set(store.items.map((x) => x.sourceUrl).filter(Boolean))
   const usedTitles = new Set(store.items.map((x) => x.title))
+  const recentCategories = store.items.slice(0, 3).map((x) => x.category)
 
-  const ranked = feeds
+  const ranked = candidates
     .filter((item) => !usedUrls.has(item.link) && !usedTitles.has(item.title))
-    .map((item) => ({ item, score: scoreCandidate(item) }))
+    .map((item) => ({ item, score: scoreCandidate(item, recentCategories) }))
     .filter((x) => x.score >= 0)
     .sort((a, b) => b.score - a.score)
 
-  const picked = (ranked[0]?.item ?? feeds[0])
+  const picked = ranked[0]?.item ?? candidates[0]
   console.log(`[pick] 选中素材源：${picked.sourceName}｜${picked.title}`)
 
-  const generated = await generateWithLlm(picked)
+  const fullText = await fetchFullArticleText(picked)
+  const generated = await generateWithTwoStageWorkflow(picked, fullText, styleGuide)
 
   const newEntry = {
     id: `daily-${today}`,
@@ -323,6 +536,7 @@ async function main() {
     title: generated.title,
     tag: '今日拾萃',
     wordHint: generated.wordHint,
+    keywords: generated.keywords,
     sourceName: picked.sourceName,
     sourceUrl: picked.link || undefined,
     content: generated.content,
@@ -341,7 +555,9 @@ async function main() {
 
   await fs.mkdir(path.dirname(OUTPUT_PATH), { recursive: true })
   await fs.writeFile(OUTPUT_PATH, `${JSON.stringify(nextStore, null, 2)}\n`, 'utf8')
-  console.log(`[done] 已写入 ${OUTPUT_PATH}（${newEntry.date}｜${newEntry.title}）`)
+  console.log(
+    `[done] 已写入 ${OUTPUT_PATH}（${newEntry.date}｜${newEntry.title}｜关键词：${newEntry.keywords.join('·')}）`,
+  )
 }
 
 main().catch((err) => {
