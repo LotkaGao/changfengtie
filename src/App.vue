@@ -962,7 +962,15 @@ const centeredTitleSet = new Set<string>()
 const exporting = ref(false)
 const exportingPng = ref(false)
 const exportError = ref('')
-const readyShareFile = ref<{ file: File; label: string; sizeText: string } | null>(null)
+const readyShareFile = ref<{
+  files: File[]
+  title: string
+  label: string
+  sizeText: string
+  hint: string
+} | null>(null)
+const isMobileDevice =
+  typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
 const isWeChatBrowser =
   typeof navigator !== 'undefined' && /\bMicroMessenger\b/i.test(navigator.userAgent)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
@@ -2497,39 +2505,74 @@ function triggerAnchorDownload(blob: Blob, filename: string) {
 }
 
 function isMobileShareDevice(): boolean {
-  if (typeof navigator === 'undefined') return false
-  return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
+  return isMobileDevice
 }
 
-async function deliverExportedFile(blob: Blob, filename: string, mime: string, label: string) {
-  readyShareFile.value = null
-  const file = new File([blob], filename, { type: mime })
+async function triggerMultiAnchorDownload(files: File[]) {
+  for (let i = 0; i < files.length; i++) {
+    triggerAnchorDownload(files[i], files[i].name)
+    if (i < files.length - 1) {
+      await new Promise((r) => setTimeout(r, 260))
+    }
+  }
+}
 
-  // 手机端优先调用系统原生文件分享（可直发微信真实文件、存储到“文件”或相册，绝不会发出打不开的 blob 链接）
+async function deliverExportedFiles(
+  files: File[],
+  title: string,
+  label: string,
+  hint = '可直接发送微信或存入“文件”',
+) {
+  readyShareFile.value = null
+  const totalBytes = files.reduce((sum, f) => sum + f.size, 0)
+
+  // 手机端优先调用系统原生文件分享（支持一次分享多张 PNG 直接存入相册、直发微信或存“文件”）
   if (
     isMobileShareDevice() &&
     typeof navigator !== 'undefined' &&
     typeof navigator.share === 'function' &&
     typeof navigator.canShare === 'function' &&
-    navigator.canShare({ files: [file] })
+    navigator.canShare({ files })
   ) {
     try {
-      await navigator.share({ files: [file], title: filename })
+      await navigator.share({ files, title })
       return
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
-        // 用户主动取消分享面板，同时保留“再次发送/保存”快捷入口
-        readyShareFile.value = { file, label, sizeText: formatFileSize(blob.size) }
+        readyShareFile.value = {
+          files,
+          title,
+          label,
+          sizeText: formatFileSize(totalBytes),
+          hint,
+        }
         return
       }
       // iOS Safari 异步生成耗时超过手势有效期时会抛 NotAllowedError：
       // 展示“文件已就绪，点击发送/保存”按钮，用户轻点一下即可 0ms 同步拉起原生文件分享
-      readyShareFile.value = { file, label, sizeText: formatFileSize(blob.size) }
+      readyShareFile.value = {
+        files,
+        title,
+        label,
+        sizeText: formatFileSize(totalBytes),
+        hint,
+      }
       return
     }
   }
 
-  triggerAnchorDownload(blob, filename)
+  await triggerMultiAnchorDownload(files)
+}
+
+async function deliverExportedFile(
+  blob: Blob,
+  filename: string,
+  mime: string,
+  label: string,
+  hint = '可直接发送微信或存入“文件”',
+) {
+  const file = new File([blob], filename, { type: mime })
+  await deliverExportedFiles([file], filename, label, hint)
 }
 
 async function shareReadyFileNow() {
@@ -2540,15 +2583,15 @@ async function shareReadyFileNow() {
       typeof navigator !== 'undefined' &&
       typeof navigator.share === 'function' &&
       typeof navigator.canShare === 'function' &&
-      navigator.canShare({ files: [item.file] })
+      navigator.canShare({ files: item.files })
     ) {
-      await navigator.share({ files: [item.file], title: item.file.name })
+      await navigator.share({ files: item.files, title: item.title })
       return
     }
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') return
   }
-  triggerAnchorDownload(item.file, item.file.name)
+  await triggerMultiAnchorDownload(item.files)
 }
 
 async function downloadPdf() {
@@ -2720,7 +2763,57 @@ async function downloadPng() {
         footerLeftPath,
       )
       const filename = `长风贴-${today}.png`
-      await deliverExportedFile(blob, filename, 'image/png', '高清 PNG 图片')
+      await deliverExportedFile(blob, filename, 'image/png', '高清 PNG 图片', '可直接存入相册或发送微信')
+    } else if (isMobileShareDevice()) {
+      // 手机端多页直接导出为多张 PNG 图片（免解压，可直接批量存入相册或分享）
+      const pngFiles: File[] = []
+      for (let i = 0; i < allSheets.length; i++) {
+        const sheet = allSheets[i]
+        const pageDoc = sheet.doc
+        const markerPaths = await Promise.all(
+          pageDoc.markers.map(async (m) => ({
+            path: await buildRightAlignedLabelPath(m.label, 2.0),
+            x: m.x,
+            y: m.y,
+          })),
+        )
+        const headerRightPath = sheet.headerKeywordsLabel
+          ? {
+              path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.0),
+              x: SHENLUN.x0 + SHENLUN.cols * SHENLUN.cell,
+              y: 23.2,
+            }
+          : undefined
+        const footerLeftPath = sheet.creditLabel
+          ? {
+              path: await buildLeftAlignedLabelPath(sheet.creditLabel, 3.4),
+              x: SHENLUN.x0,
+              y: 285.5,
+            }
+          : undefined
+        const footerPath = {
+          path: await buildCenteredLabelPath(`— ${i + 1} / ${allSheets.length} —`, 3.6),
+          x: SHENLUN.pageW / 2,
+          y: 285.5,
+        }
+        const blob = await renderPageToPngBlob(
+          pageDoc,
+          latestShapes,
+          markerPaths,
+          footerPath,
+          headerRightPath,
+          footerLeftPath,
+        )
+        pngFiles.push(
+          new File([blob], `长风贴-${today}-第${i + 1}页.png`, { type: 'image/png' }),
+        )
+      }
+      await deliverExportedFiles(
+        pngFiles,
+        `长风贴-${allSheets.length}页-${today}`,
+        `高清 PNG 图片（${allSheets.length} 张）`,
+        '可直接批量存入相册或发送微信',
+      )
     } else {
       const entries: { name: string; data: Uint8Array }[] = []
       for (let i = 0; i < allSheets.length; i++) {
@@ -3412,9 +3505,13 @@ onBeforeUnmount(() => {
                   <span>
                     {{
                       exportingPng
-                        ? '正在打包高清 PNG…'
+                        ? isMobileDevice
+                          ? '正在生成高清 PNG…'
+                          : '正在打包高清 PNG…'
                         : totalPages > 1
-                          ? `导出高清 PNG 压缩包（${totalPages}页）`
+                          ? isMobileDevice
+                            ? `导出高清 PNG（${totalPages}张）`
+                            : `导出高清 PNG 压缩包（${totalPages}页）`
                           : '导出高清 PNG'
                     }}
                   </span>
@@ -3425,14 +3522,14 @@ onBeforeUnmount(() => {
               <div v-if="readyShareFile" class="ready-share-card" role="status">
                 <div class="ready-share-info">
                   <strong>{{ readyShareFile.label }} 已生成</strong>
-                  <span>{{ readyShareFile.sizeText }} · 可直接发送微信或存入“文件”</span>
+                  <span>{{ readyShareFile.sizeText }} · {{ readyShareFile.hint }}</span>
                 </div>
                 <button
                   type="button"
                   class="primary-btn ready-share-btn"
                   @click="shareReadyFileNow"
                 >
-                  发送 / 保存文件
+                  发送 / 保存
                 </button>
               </div>
 
