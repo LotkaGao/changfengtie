@@ -28,6 +28,7 @@ import {
   Star,
   HelpCircle,
   ChevronDown,
+  CornerDownLeft,
 } from 'lucide-vue-next'
 import {
   GRID_STROKES,
@@ -93,6 +94,7 @@ const ONBOARDING_SAMPLE_TEXT = `　　治国有常，利民为本。民生无小
 
 interface ArticleItem {
   id: number
+  title?: string
   text: string
   extraBlankPages: number
   keywords?: string
@@ -171,6 +173,7 @@ function loadSavedDraft() {
       })
       .map((a: ArticleItem, i: number) => ({
         id: typeof a.id === 'number' && Number.isFinite(a.id) ? a.id : i + 1,
+        title: typeof a.title === 'string' ? a.title.slice(0, 60) : '',
         text: a.text.slice(0, 50000),
         extraBlankPages:
           typeof a.extraBlankPages === 'number' && a.extraBlankPages >= 0 && a.extraBlankPages <= 10
@@ -1117,9 +1120,34 @@ interface DeletedPageSnapshot {
 const undoPageSnapshot = ref<DeletedPageSnapshot | null>(null)
 let undoToastTimer: ReturnType<typeof setTimeout> | null = null
 
-// 按「篇」自动连排：粘贴多少字就自动生成多少页，标尺自然累加
+function buildCenteredTitleLine(rawTitle?: string): string {
+  const clean = sanitizeShenlunText(String(rawTitle || ''))
+    .replace(/^[\s　]+/, '')
+    .trimEnd()
+  if (!clean) return ''
+  const measured = layoutShenlun(clean)
+  if (measured.overflowCount === 0 && measured.usedCells > 0 && measured.usedCells < SHENLUN.cols) {
+    const padCount = Math.floor((SHENLUN.cols - measured.usedCells) / 2)
+    return `${'　'.repeat(padCount)}${clean}`
+  }
+  return clean
+}
+
+function composeArticleRenderText(article: ArticleItem): string {
+  const titleLine = buildCenteredTitleLine(article.title)
+  if (!titleLine) return article.text
+  if (!article.text) return titleLine
+  return `${titleLine}\n${article.text}`
+}
+
+function getArticleTitlePrefixLen(article: ArticleItem): number {
+  const titleLine = buildCenteredTitleLine(article.title)
+  return titleLine ? titleLine.length + 1 : 0
+}
+
+// 按「篇」自动连排：粘贴多少字就自动生成多少页，标尺自然累加（标题栏内容自动居中排在首行）
 const articleLayouts = computed(() =>
-  articles.value.map((a) => layoutShenlunArticle(a.text, a.extraBlankPages)),
+  articles.value.map((a) => layoutShenlunArticle(composeArticleRenderText(a), a.extraBlankPages)),
 )
 
 const flatSheets = computed<SheetView[]>(() => {
@@ -1173,6 +1201,16 @@ const currentPageLabel = computed(() => {
     return `大作文 · ${start + 1}–${end}`
   }
   return `长文 · 第 ${sheet.pageInArticle + 1} 页`
+})
+
+const currentTitle = computed({
+  get: () => articles.value[currentSheet.value.articleIndex]?.title ?? '',
+  set: (val: string) => {
+    const idx = currentSheet.value.articleIndex
+    if (articles.value[idx]) {
+      articles.value[idx].title = val
+    }
+  },
 })
 
 const currentText = computed({
@@ -1270,8 +1308,9 @@ function syncMobilePaperFocus() {
   }
 
   const el = textareaRef.value
-  const cursor = el ? (el.selectionStart ?? 0) : 0
   const artIdx = currentSheet.value.articleIndex
+  const titlePrefixLen = articles.value[artIdx] ? getArticleTitlePrefixLen(articles.value[artIdx]) : 0
+  const cursor = (el ? (el.selectionStart ?? 0) : 0) + titlePrefixLen
   const artLayout = articleLayouts.value[artIdx]
   if (!artLayout || artLayout.pages.length === 0) {
     mobileFocusShiftY.value = 0
@@ -1533,12 +1572,18 @@ function removeCurrentPage() {
   } else if (sheet.articlePageCount === 1 && articles.value.length > 1) {
     articles.value.splice(sheet.articleIndex, 1)
   } else if (sheet.doc.srcStart !== undefined && sheet.doc.srcEnd !== undefined) {
+    const prefixLen = getArticleTitlePrefixLen(article)
     const raw = article.text
-    const nextRaw = (raw.slice(0, sheet.doc.srcStart) + raw.slice(sheet.doc.srcEnd))
+    if (sheet.pageInArticle === 0 && prefixLen > 0) {
+      article.title = ''
+    }
+    const bodyStart = Math.max(0, sheet.doc.srcStart - prefixLen)
+    const bodyEnd = Math.max(0, sheet.doc.srcEnd - prefixLen)
+    const nextRaw = (raw.slice(0, bodyStart) + raw.slice(bodyEnd))
       .replace(/\n{2,}/g, '\n')
       .replace(/^\n+|\n+$/g, '')
     article.text = nextRaw
-    if (!nextRaw.trim()) {
+    if (!nextRaw.trim() && !article.title?.trim()) {
       if (article.extraBlankPages > 0) {
         article.extraBlankPages = Math.max(0, article.extraBlankPages - 1)
       } else if (articles.value.length > 1) {
@@ -1937,9 +1982,36 @@ function handlePaperClick() {
   enterWorkspace()
 }
 
+function splitMaterialTitleAndBody(item: ShenlunMaterial): { title: string; body: string } {
+  // 金句/规范词集合保持纯正文编号列表，不自动上浮标题
+  if (item.category === '金句规范') {
+    return { title: '', body: item.content }
+  }
+  const lines = item.content.replace(/\r\n?/g, '\n').split('\n')
+  const firstRaw = lines[0] ?? ''
+  const firstClean = firstRaw.replace(/^[\s　]+/, '').trimEnd()
+  // 公文格式首行若已带居中标题（多个全角空格开头、短句非句号结尾、后面紧跟正文），自动抽入标题框
+  if (
+    lines.length >= 2 &&
+    /^　{2,}/.test(firstRaw) &&
+    firstClean.length >= 4 &&
+    firstClean.length <= 24 &&
+    !/[。！？；，、：:]$/.test(firstClean)
+  ) {
+    return { title: firstClean, body: lines.slice(1).join('\n') }
+  }
+  // 编者按顶格起笔，不强行设居中标题
+  if (/^编者按[：:]/.test(firstClean)) {
+    return { title: '', body: item.content }
+  }
+  const cleanMetaTitle = item.title.replace(/（千字范文）$/, '').trim()
+  return { title: cleanMetaTitle, body: item.content }
+}
+
 function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new') {
   markMaterialPracticed(item.id)
   trackMaterialUsed(mode, item.category)
+  const { title: matTitle, body: matBody } = splitMaterialTitleAndBody(item)
   const matKeywords = item.keywords?.length ? item.keywords.join(' · ') : ''
   const matCredit = item.credit?.trim() || ''
   if (mode === 'new') {
@@ -1947,7 +2019,8 @@ function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new'
     const prevNum = currentIndex.value + 1
     articles.value.push({
       id: nextArticleId++,
-      text: item.content,
+      title: matTitle,
+      text: matBody,
       extraBlankPages: 0,
       keywords: matKeywords,
       credit: matCredit,
@@ -1966,8 +2039,11 @@ function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new'
   }
   if (mode === 'append') {
     const existing = currentText.value.replace(/\s+$/, '')
-    currentText.value = existing ? `${existing}\n${item.content}` : item.content
+    currentText.value = existing ? `${existing}\n${matBody}` : matBody
     const art = articles.value[currentSheet.value.articleIndex]
+    if (art && !art.title?.trim() && matTitle) {
+      art.title = matTitle
+    }
     if (art && !art.keywords?.trim() && matKeywords) {
       art.keywords = matKeywords
     }
@@ -1980,9 +2056,10 @@ function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new'
     }
     return
   }
-  currentText.value = item.content
+  currentText.value = matBody
   const art = articles.value[currentSheet.value.articleIndex]
   if (art) {
+    art.title = matTitle
     art.keywords = matKeywords
     art.credit = matCredit
   }
@@ -2088,7 +2165,9 @@ function collapseToPaper() {
   activeLeftTool.value = null
 }
 
-const hasAnyTextToSave = computed(() => articles.value.some((a) => a.text.trim().length > 0))
+const hasAnyTextToSave = computed(() =>
+  articles.value.some((a) => a.text.trim().length > 0 || (a.title?.trim().length ?? 0) > 0),
+)
 
 function persistSavedDrafts() {
   try {
@@ -2109,12 +2188,14 @@ function formatDraftTime(ts: number): string {
 
 function saveCurrentToDrafts() {
   if (!hasAnyTextToSave.value) return
+  const firstWithTitle = articles.value.find((a) => a.title?.trim().length)?.title?.trim() ?? ''
   const firstNonEmpty = articles.value.find((a) => a.text.trim().length > 0)?.text ?? ''
   const compact = firstNonEmpty.replace(/[\s\u3000]+/g, ' ').trim()
-  const title = compact.slice(0, 16) + (compact.length > 16 ? '…' : '') || '未命名草稿'
+  const titleSource = firstWithTitle || compact
+  const title = titleSource.slice(0, 16) + (titleSource.length > 16 ? '…' : '') || '未命名草稿'
   const preview = compact.slice(0, 64) + (compact.length > 64 ? '…' : '')
   const charCount = articles.value.reduce(
-    (sum, a) => sum + a.text.replace(/[\s\u3000]+/g, '').length,
+    (sum, a) => sum + ((a.title ?? '') + a.text).replace(/[\s\u3000]+/g, '').length,
     0,
   )
   const snapshot: SavedDraftItem = {
@@ -2123,6 +2204,7 @@ function saveCurrentToDrafts() {
     preview,
     articles: articles.value.map((a) => ({
       id: a.id,
+      title: a.title,
       text: a.text,
       extraBlankPages: a.extraBlankPages,
       keywords: a.keywords,
@@ -2154,6 +2236,7 @@ function loadSavedDraftItem(item: SavedDraftItem) {
   }
   const cloned = item.articles.map((a, idx) => ({
     id: idx + 1,
+    title: a.title ?? '',
     text: a.text,
     extraBlankPages: a.extraBlankPages,
     keywords: a.keywords ?? '',
@@ -2308,23 +2391,25 @@ function centerCurrentTitleLine() {
     return
   }
 
-  const padCount = Math.floor((SHENLUN.cols - measured.usedCells) / 2)
-  lines[targetLineIdx] = `${'　'.repeat(padCount)}${raw}`
-  centeredTitleSet.add(raw)
+  const prevTitle = currentTitle.value.trim()
+  currentTitle.value = raw
   titleHint.value = ''
 
-  const nextVal = lines.join('\n')
-  currentText.value = nextVal
-
-  // 将光标停在该标题行末尾
-  let nextCursor = 0
-  for (let i = 0; i <= targetLineIdx; i++) {
-    nextCursor += lines[i].length + (i < targetLineIdx ? 1 : 0)
+  // 从正文框移除该行（若原标题栏已有内容，则退回至正文首行避免丢字）
+  lines.splice(targetLineIdx, 1)
+  if (prevTitle && prevTitle !== raw) {
+    lines.unshift(`　　${prevTitle}`)
   }
-  nextTick(() => {
-    el?.focus({ preventScroll: true })
-    el?.setSelectionRange(nextCursor, nextCursor)
-  })
+  currentText.value = lines.join('\n').replace(/^\n+/, '')
+}
+
+function demoteTitleToBody() {
+  const t = currentTitle.value.trim()
+  if (!t) return
+  const existing = currentText.value
+  currentText.value = existing ? `　　${t}\n${existing}` : `　　${t}`
+  currentTitle.value = ''
+  nextTick(() => textareaRef.value?.focus({ preventScroll: true }))
 }
 
 // 修复鼠标在文稿框内向左拖选段前空格时，移出左边界导致选不中空格或弹回选中后面文字的浏览器行为
@@ -2401,7 +2486,57 @@ function handlePaste(e: ClipboardEvent) {
   }
 
   e.preventDefault()
-  const formatted = formatParagraphs(pasted, false)
+
+  // 整篇粘贴到空正文框时（>=2 行）：保守自动提取「关键词：」行与首行标题（宁漏勿错）
+  let bodyToFormat = pasted
+  if (isWholeBox && !currentText.value.trim() && hasNewline) {
+    const rawLines = pasted
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .filter((l) => l.trim().length > 0)
+
+    if (rawLines.length >= 2) {
+      // 1) 检查前 3 行内是否有明确的「关键词：/核心词：」行
+      const kwIdx = rawLines
+        .slice(0, 3)
+        .findIndex((l) => /^[\s　]*(?:关键词|核心词)[：:]\s*\S+/.test(l) && l.trim().length <= 60)
+      if (kwIdx !== -1) {
+        if (!currentKeywords.value.trim()) {
+          const extractedKw = rawLines[kwIdx]
+            .replace(/^[\s　]*(?:关键词|核心词)[：:]\s*/, '')
+            .trim()
+          currentKeywords.value = extractedKw
+        }
+        rawLines.splice(kwIdx, 1)
+      }
+
+      // 2) 保守判断首行是否为文章标题（5 条同时满足才自动上浮，否则留在正文）
+      if (rawLines.length >= 2 && !currentTitle.value.trim()) {
+        const firstRaw = rawLines[0]
+        const hasIndent = /^[\s　]{2,}/.test(firstRaw)
+        const firstTrim = firstRaw.trim()
+        const looksLikeTitle =
+          !hasIndent &&
+          firstTrim.length >= 4 &&
+          firstTrim.length <= 24 &&
+          !/[。，；、：:]$/.test(firstTrim) &&
+          !/^(?:[一二三四五六七八九十]+、|\d+\.|（[一二三四五六七八九十]+）|编者按|各位|尊敬的|广大)/.test(
+            firstTrim,
+          )
+        if (looksLikeTitle) {
+          const measured = layoutShenlun(firstTrim)
+          if (measured.overflowCount === 0 && measured.usedCells > 0 && measured.usedCells < SHENLUN.cols) {
+            currentTitle.value = firstTrim
+            rawLines.shift()
+          }
+        }
+      }
+
+      bodyToFormat = rawLines.join('\n')
+    }
+  }
+
+  const formatted = formatParagraphs(bodyToFormat, false)
   const nextVal = before + formatted + after
   currentText.value = nextVal
 
@@ -2436,6 +2571,8 @@ function indentParagraphs() {
 }
 
 function clearText() {
+  currentTitle.value = ''
+  currentKeywords.value = ''
   currentText.value = ''
   nextTick(() => textareaRef.value?.focus())
 }
@@ -4038,23 +4175,57 @@ onBeforeUnmount(() => {
             </div>
           </header>
 
-          <div class="keywords-field">
-            <input
-              v-model="currentKeywords"
-              type="text"
-              class="keywords-input"
-              maxlength="120"
-              placeholder="纸张右上角关键词（选填，如：县域经济 · 文旅融合）"
-            />
-            <button
-              v-if="currentKeywords"
-              type="button"
-              class="keywords-clear-btn"
-              aria-label="清空关键词"
-              @click="currentKeywords = ''"
-            >
-              <X :size="12" />
-            </button>
+          <div class="meta-fields">
+            <div class="meta-field-row">
+              <input
+                v-model="currentTitle"
+                type="text"
+                class="meta-input is-title-input"
+                maxlength="60"
+                placeholder="文章标题（选填，纸面首行自动居中）"
+              />
+              <div v-if="currentTitle" class="meta-field-actions">
+                <button
+                  type="button"
+                  class="meta-icon-btn"
+                  title="退回正文首行"
+                  aria-label="将标题退回正文首行"
+                  @click="demoteTitleToBody"
+                >
+                  <CornerDownLeft :size="12" />
+                </button>
+                <button
+                  type="button"
+                  class="meta-icon-btn"
+                  title="清空标题"
+                  aria-label="清空标题"
+                  @click="currentTitle = ''"
+                >
+                  <X :size="12" />
+                </button>
+              </div>
+            </div>
+
+            <div class="meta-field-row">
+              <input
+                v-model="currentKeywords"
+                type="text"
+                class="meta-input"
+                maxlength="120"
+                placeholder="右上角关键词（选填，如：县域经济 · 文旅融合）"
+              />
+              <div v-if="currentKeywords" class="meta-field-actions">
+                <button
+                  type="button"
+                  class="meta-icon-btn"
+                  title="清空关键词"
+                  aria-label="清空关键词"
+                  @click="currentKeywords = ''"
+                >
+                  <X :size="12" />
+                </button>
+              </div>
+            </div>
           </div>
 
           <textarea
@@ -4083,11 +4254,11 @@ onBeforeUnmount(() => {
               type="button"
               class="chip-btn"
               :disabled="!currentText.trim()"
-              title="将当前光标所在行设为居中标题（需少于一行）"
+              title="将当前光标所在行设为文章标题（纸面首行自动居中）"
               @click="centerCurrentTitleLine"
             >
               <AlignCenter :size="14" />
-              <span>标题</span>
+              <span>设为标题</span>
             </button>
             <button
               type="button"
@@ -4113,7 +4284,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="chip-btn is-muted"
-              :disabled="!currentText.length"
+              :disabled="!currentText.length && !currentTitle.length && !currentKeywords.length"
               @click="clearText"
             >
               <Eraser :size="14" />
