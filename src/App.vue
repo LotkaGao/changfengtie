@@ -791,6 +791,7 @@ function handlePortalDragEnd() {
 const activeGridTheme = computed(() => GRID_THEMES[gridTheme.value])
 
 const dailyMaterials = ref<ShenlunMaterial[]>([])
+const libraryMaterials = ref<ShenlunMaterial[]>([])
 const latestDailyDate = computed(() => dailyMaterials.value[0]?.date ?? '')
 
 async function loadDailyMaterials() {
@@ -820,6 +821,26 @@ async function loadDailyMaterials() {
   }
 }
 
+async function loadLibraryMaterials() {
+  try {
+    const res = await fetch('/materials-library.json')
+    if (!res.ok) return
+    const data = await res.json()
+    if (!data || !Array.isArray(data.items)) return
+    const valid: ShenlunMaterial[] = data.items.filter(
+      (item: unknown): item is ShenlunMaterial =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as ShenlunMaterial).id === 'string' &&
+        typeof (item as ShenlunMaterial).title === 'string' &&
+        typeof (item as ShenlunMaterial).content === 'string',
+    )
+    libraryMaterials.value = valid
+  } catch {
+    // 静默回退至内置素材库
+  }
+}
+
 function formatShortMaterialDate(dateStr?: string): string {
   if (!dateStr) return ''
   const parts = dateStr.split('-')
@@ -827,10 +848,16 @@ function formatShortMaterialDate(dateStr?: string): string {
   return `${parts[1]}.${parts[2]}`
 }
 
-const allMaterials = computed<ShenlunMaterial[]>(() => [
-  ...dailyMaterials.value,
-  ...SHENLUN_MATERIALS,
-])
+const allMaterials = computed<ShenlunMaterial[]>(() => {
+  const merged = [...dailyMaterials.value, ...SHENLUN_MATERIALS, ...libraryMaterials.value]
+  const seen = new Set<string>()
+  return merged.filter((m) => {
+    const key = m.title.trim()
+    if (!key || seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+})
 
 const libraryCategories = computed(() => [
   '全部',
@@ -2903,6 +2930,7 @@ function handleWindowResize() {
 onMounted(() => {
   trackVisit()
   void loadDailyMaterials()
+  void loadLibraryMaterials()
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', handleWindowResize)
   loadFont('maoken').catch((err) => {
