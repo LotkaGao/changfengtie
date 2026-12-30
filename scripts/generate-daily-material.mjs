@@ -334,8 +334,29 @@ async function readStyleGuide() {
   return JSON.parse(raw)
 }
 
-function normalizeParagraphs(content) {
-  return String(content || '')
+function formatCenteredTitleLine(title) {
+  const clean = String(title || '').trim()
+  if (!clean) return ''
+  let cells = 0
+  for (let i = 0; i < clean.length; ) {
+    if (/[0-9A-Za-z]/.test(clean[i])) {
+      let j = i + 1
+      while (j < clean.length && /[0-9A-Za-z]/.test(clean[j])) j++
+      cells += Math.ceil((j - i) / 2)
+      i = j
+    } else {
+      cells++
+      i++
+    }
+  }
+  if (cells < 25) {
+    return `${'　'.repeat(Math.floor((25 - cells) / 2))}${clean}`
+  }
+  return clean
+}
+
+function normalizeParagraphs(content, title = '') {
+  const body = String(content || '')
     .replace(/\r\n?/g, '\n')
     .replace(/[*#`>_~]/g, '')
     .split('\n')
@@ -343,6 +364,11 @@ function normalizeParagraphs(content) {
     .filter((line) => line && !/^关键词[：:]/.test(line))
     .map((line) => `　　${line}`)
     .join('\n')
+
+  if (!title) return body
+  const firstLine = body.split('\n', 1)[0]?.replace(/^[\s\u3000]+/, '') ?? ''
+  if (firstLine === title || firstLine.includes(title)) return body
+  return `${formatCenteredTitleLine(title)}\n${body}`
 }
 
 function normalizeKeywords(rawKeywords) {
@@ -480,7 +506,7 @@ async function generateWithTwoStageWorkflow(candidate, fullText, styleGuide) {
     .slice(0, 22)
   const category = VALID_CATEGORIES.includes(finalObj.category) ? finalObj.category : '基层民生'
   const keywords = normalizeKeywords(finalObj.keywords)
-  const content = normalizeParagraphs(finalObj.content)
+  const content = normalizeParagraphs(finalObj.content, title)
   const charCount = content.replace(/[\s\u3000]+/g, '').length
 
   if (charCount < 220) {
