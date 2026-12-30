@@ -88,7 +88,10 @@ const NON_SHENLUN_SYMBOL_RE =
   /[\u200B-\u200D\uFE0E\uFE0F\uFEFF\u2190-\u21FF\u2500-\u257F\u2580-\u25FF\u2600-\u27BF\u2B00-\u2BFF]|\p{Extended_Pictographic}/gu
 
 export function sanitizeShenlunText(raw: string): string {
-  return raw.replace(NON_SHENLUN_SYMBOL_RE, '')
+  return raw
+    .replace(NON_SHENLUN_SYMBOL_RE, '')
+    .replace(/\.{4,6}/g, '……')
+    .replace(/\.{3}/g, '…')
 }
 
 const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
@@ -106,7 +109,50 @@ interface TextUnit {
 const closeBracket = /^[”’）》】」』]/u
 const openBracket = /^[“‘（《【「『]/u
 const dotPunct = /^[，。、；：！？]/u
+const topQuoteChar = /^[”’“‘]/u
 const halfGridChar = /^[0-9A-Za-z]$/
+
+function pushSqueezedPunctSlots(
+  target: CellSlot[],
+  punctText: string,
+  lastCol: number,
+  row: number,
+) {
+  const { cell, pitchY, x0, y0 } = SHENLUN
+  const cx = x0 + (lastCol + 0.5) * cell
+  const cy = y0 + row * pitchY + cell * 0.5
+  const chars = Array.from(punctText)
+
+  if (chars.length === 2) {
+    // 行末双标点合占（如 化”， 或 化。”）：拆为上下叠放于末格右侧，杜绝逗号溢出右红框且引号保持高位
+    for (let i = 0; i < 2; i++) {
+      const ch = chars[i]
+      const isTop = topQuoteChar.test(ch)
+      const isBottom = dotPunct.test(ch)
+      const offsetY = isTop ? -cell * 0.08 : isBottom ? cell * 0.06 : i === 0 ? -cell * 0.14 : cell * 0.14
+      target.push({
+        ch,
+        col: lastCol,
+        row,
+        x: +(cx + cell * 0.31).toFixed(3),
+        y: +(cy + offsetY).toFixed(3),
+        scale: 0.62,
+      })
+    }
+    return
+  }
+
+  // 行末单标点（如 化。 / 化， / 化”）：稳稳落在末格右内侧，不压右框线、不压低引号
+  const isTop = topQuoteChar.test(punctText)
+  target.push({
+    ch: punctText,
+    col: lastCol,
+    row,
+    x: +(cx + cell * 0.32).toFixed(3),
+    y: +(cy + (isTop ? -cell * 0.06 : 0)).toFixed(3),
+    scale: 0.68,
+  })
+}
 
 // 将一行文本按申论考场占格规范切分：
 // 1) 序号如 "1."、"2." 合占一格
@@ -128,6 +174,42 @@ function tokenizeShenlunLine(line: string, basePos = 0): TextUnit[] {
       units.push({ ch: '　', start: sPos, end: ePos }, { ch: '　', start: sPos, end: ePos })
       i++
       continue
+    }
+
+    // 0) 连续英文句点（如 ...... 或 ...）自动按标准中文省略号占格：4~6 个点占 2 格（……），3 个点占 1 格（…）
+    if (ch === '.') {
+      let dotEnd = i + 1
+      while (dotEnd < segs.length && segs[dotEnd].segment === '.') {
+        dotEnd++
+      }
+      const dotLen = dotEnd - i
+      if (dotLen >= 3) {
+        let pos = i
+        while (pos < dotEnd) {
+          const remaining = dotEnd - pos
+          if (remaining >= 4) {
+            const take = Math.min(6, remaining)
+            const half = Math.ceil(take / 2)
+            const s1 = basePos + segs[pos].index
+            const e1 = basePos + segs[pos + half - 1].index + 1
+            const s2 = basePos + segs[pos + half].index
+            const e2 = basePos + segs[pos + take - 1].index + 1
+            units.push({ ch: '…', start: s1, end: e1 }, { ch: '…', start: s2, end: e2 })
+            pos += take
+          } else if (remaining === 3) {
+            const s1 = basePos + segs[pos].index
+            const e1 = basePos + segs[pos + 2].index + 1
+            units.push({ ch: '…', start: s1, end: e1 })
+            pos += 3
+          } else {
+            const s1 = basePos + segs[pos].index
+            units.push({ ch: '.', start: s1, end: s1 + 1 })
+            pos++
+          }
+        }
+        i = dotEnd
+        continue
+      }
     }
 
     // 1) 序号如 "1."、"2." 合占一格（仅在行首或空白/标点之后，避免误伤小数如 3.5）
@@ -341,14 +423,7 @@ export function layoutShenlun(raw: string, startOffset = 0): ShenlunLayoutResult
         charCount++
         if (row < rows) {
           const lastCol = mainEnd - start - 1
-          slots.push({
-            ch: squeezedPunct,
-            col: lastCol,
-            row,
-            x: +(x0 + (lastCol + 0.5) * cell + cell * 0.45).toFixed(3),
-            y: +(y0 + row * pitchY + cell * 0.5 + cell * 0.08).toFixed(3),
-            scale: 0.72,
-          })
+          pushSqueezedPunctSlots(slots, squeezedPunct, lastCol, row)
           usedCells = Math.max(usedCells, row * cols + lastCol + 1)
         } else {
           paraOverflow += squeezedPunct
@@ -472,14 +547,7 @@ export function layoutShenlunArticle(raw: string, extraBlankPages = 0): ShenlunA
         pageChars[pageIdx]++
         markSrc(pageIdx, squeezedUnit.start, squeezedUnit.end)
         const lastCol = mainEnd - start - 1
-        pageSlots[pageIdx].push({
-          ch: squeezedUnit.ch,
-          col: lastCol,
-          row: localRow,
-          x: +(x0 + (lastCol + 0.5) * cell + cell * 0.45).toFixed(3),
-          y: +(y0 + localRow * pitchY + cell * 0.5 + cell * 0.08).toFixed(3),
-          scale: 0.72,
-        })
+        pushSqueezedPunctSlots(pageSlots[pageIdx], squeezedUnit.ch, lastCol, localRow)
         pageUsed[pageIdx] = Math.max(pageUsed[pageIdx], localRow * cols + lastCol + 1)
       }
 

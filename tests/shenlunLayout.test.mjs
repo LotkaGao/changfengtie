@@ -118,6 +118,30 @@ test('Shenlun adjacent quote and dot punctuation share a single cell', () => {
   assert.deepEqual(tokens, ['指', '出', '：“', '引', '凤', '归', '巢', '”，', '成', '效', '显', '著', '。”'])
 })
 
+test('end-of-line squeezed double punctuation stacks vertically inside the 25th cell', () => {
+  const text = '一'.repeat(24) + '化”，二'
+  const res = layoutShenlunArticle(text)
+  const slots = res.pages[0].slots
+  const quote = slots.find((s) => s.ch === '”')
+  const comma = slots.find((s) => s.ch === '，')
+  assert.ok(quote && comma)
+  assert.equal(quote.row, 0)
+  assert.equal(quote.col, 24)
+  assert.equal(comma.row, 0)
+  assert.equal(comma.col, 24)
+  const rightEdge = SHENLUN.x0 + SHENLUN.cols * SHENLUN.cell
+  assert.ok(quote.x < rightEdge - 0.8)
+  assert.ok(comma.x < rightEdge - 0.8)
+  assert.ok(quote.y < comma.y)
+})
+
+test('ASCII 6-dot ellipsis normalizes into standard 2-cell Chinese ellipsis', () => {
+  const res = layoutShenlunArticle('难题......这些')
+  const tokens = res.pages[0].slots.map((s) => s.ch)
+  assert.deepEqual(tokens, ['难', '题', '…', '…', '这', '些'])
+  assert.equal(sanitizeShenlunText('难题......这些'), '难题……这些')
+})
+
 test('sanitizeShenlunText strips decorative symbols and emoji while keeping Shenlun text intact', () => {
   const dirty = '▲推动高质量发展⬛️\n★1.坚持以人民为中心！🔥（2026年）'
   assert.equal(

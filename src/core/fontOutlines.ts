@@ -501,6 +501,31 @@ function extractSingleTokenOutline(
   return toCubicPathData(path)
 }
 
+let silentFallbackInstance: opentype.Font | null = null
+let silentFallbackPromise: Promise<opentype.Font> | null = null
+
+async function loadSilentFallbackFont(): Promise<opentype.Font> {
+  if (silentFallbackInstance) return silentFallbackInstance
+  if (!silentFallbackPromise) {
+    silentFallbackPromise = (async () => {
+      const fontUrl = `${import.meta.env.BASE_URL}fonts/fallback-kai.ttf`
+      let buf = await readCachedFontBuffer(fontUrl)
+      if (!buf) {
+        const res = await fetch(fontUrl)
+        if (!res.ok) throw new Error('兜底字体加载失败')
+        buf = await res.arrayBuffer()
+        await writeCachedFontBuffer(fontUrl, buf)
+      }
+      const parsed = opentype.parse(buf)
+      silentFallbackInstance = parsed
+      return parsed
+    })().finally(() => {
+      silentFallbackPromise = null
+    })
+  }
+  return silentFallbackPromise
+}
+
 export async function extractCharOutlines(
   docs: ShenlunLayoutResult | ShenlunLayoutResult[],
   fontId: FontId = 'maoken',
@@ -512,7 +537,8 @@ export async function extractCharOutlines(
   const list = Array.isArray(docs) ? docs : [docs]
   const shapes = new Map<string, string>()
   const missingSet = new Set<string>()
-  const fallbackCandidates = new Set<string>()
+  const maokenFallbackCandidates = new Set<string>()
+  const silentFallbackCandidates = new Set<string>()
   const hasAny = list.some((d) => d.slots.length > 0)
   if (!hasAny) return { shapes, missing: [] }
 
@@ -521,7 +547,15 @@ export async function extractCharOutlines(
 
   for (const doc of list) {
     for (const { ch } of doc.slots) {
-      if (!ch.trim() || shapes.has(ch) || missingSet.has(ch) || fallbackCandidates.has(ch)) continue
+      if (
+        !ch.trim() ||
+        shapes.has(ch) ||
+        missingSet.has(ch) ||
+        maokenFallbackCandidates.has(ch) ||
+        silentFallbackCandidates.has(ch)
+      ) {
+        continue
+      }
 
       const cacheKey = `${fontId}:${ch}`
       const cached = charPathCache.get(cacheKey)
@@ -535,23 +569,48 @@ export async function extractCharOutlines(
         charPathCache.set(cacheKey, data)
         shapes.set(ch, data)
       } else if (fontId !== 'maoken') {
-        // 用户上传字体缺字时，交由内置默认字体「猫啃硬笔楷书」兜底补全
-        fallbackCandidates.add(ch)
+        // 用户上传字体缺字时，先由默认硬笔楷书补全
+        maokenFallbackCandidates.add(ch)
       } else {
-        missingSet.add(ch)
+        // 猫啃硬笔楷书缺字时，按需静默调用隐藏硬笔楷书兜底补全
+        silentFallbackCandidates.add(ch)
       }
     }
   }
 
-  if (fallbackCandidates.size > 0) {
+  if (maokenFallbackCandidates.size > 0) {
     try {
-      const fallbackFont = await loadFont('maoken')
-      for (const ch of fallbackCandidates) {
+      const maokenFont = await loadFont('maoken')
+      for (const ch of maokenFallbackCandidates) {
         const fallbackKey = `maoken:${ch}`
         let data: string | null = charPathCache.get(fallbackKey) ?? null
         if (!data) {
-          data = extractSingleTokenOutline(fallbackFont, ch, em)
+          data = extractSingleTokenOutline(maokenFont, ch, em)
           if (data) charPathCache.set(fallbackKey, data)
+        }
+        if (data) {
+          charPathCache.set(`${fontId}:${ch}`, data)
+          shapes.set(ch, data)
+        } else {
+          silentFallbackCandidates.add(ch)
+        }
+      }
+    } catch {
+      for (const ch of maokenFallbackCandidates) {
+        silentFallbackCandidates.add(ch)
+      }
+    }
+  }
+
+  if (silentFallbackCandidates.size > 0) {
+    try {
+      const silentFont = await loadSilentFallbackFont()
+      for (const ch of silentFallbackCandidates) {
+        const silentKey = `fallback-kai:${ch}`
+        let data: string | null = charPathCache.get(silentKey) ?? null
+        if (!data) {
+          data = extractSingleTokenOutline(silentFont, ch, em)
+          if (data) charPathCache.set(silentKey, data)
         }
         if (data) {
           charPathCache.set(`${fontId}:${ch}`, data)
@@ -561,7 +620,7 @@ export async function extractCharOutlines(
         }
       }
     } catch {
-      for (const ch of fallbackCandidates) {
+      for (const ch of silentFallbackCandidates) {
         missingSet.add(ch)
       }
     }

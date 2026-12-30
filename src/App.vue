@@ -29,6 +29,7 @@ import {
   HelpCircle,
   ChevronDown,
   CornerDownLeft,
+  Settings,
 } from 'lucide-vue-next'
 import {
   GRID_STROKES,
@@ -255,6 +256,7 @@ const currentIndex = ref(0)
 const started = ref(false)
 const introDismissed = ref(false)
 const activeLeftTool = ref<LeftTool | null>(null)
+const desktopSettingsOpen = ref(false)
 const mobileRightOpen = ref(false)
 const activeRightTab = ref<RightTab>('content')
 const selectedCategory = ref<string>('全部')
@@ -556,6 +558,7 @@ function markOnboardingDone() {
 function startOnboardingTour() {
   brandMenuOpen.value = false
   activeLeftTool.value = null
+  desktopSettingsOpen.value = false
   mobileRightOpen.value = false
   tourStep.value = 0
   tourActive.value = true
@@ -1790,6 +1793,7 @@ function returnToIntro() {
   started.value = false
   introDismissed.value = false
   activeLeftTool.value = null
+  desktopSettingsOpen.value = false
   mobileRightOpen.value = false
   mobileFocusShiftY.value = 0
   if (zoom.value !== 1 || panX.value !== 0 || panY.value !== 0) {
@@ -1812,6 +1816,7 @@ function enterWorkspace() {
   }
   started.value = true
   activeLeftTool.value = null
+  desktopSettingsOpen.value = false
   trackStartEdit('paper')
   if (shouldRunFirstTour) {
     if (tourTimer) clearTimeout(tourTimer)
@@ -1976,6 +1981,7 @@ function handlePaperClick() {
     }
     started.value = false
     activeLeftTool.value = null
+    desktopSettingsOpen.value = false
     mobileRightOpen.value = false
     return
   }
@@ -2071,6 +2077,7 @@ function applyMaterial(item: ShenlunMaterial, mode: 'replace' | 'append' | 'new'
 
 function selectLeftTool(id: LeftTool) {
   started.value = true
+  desktopSettingsOpen.value = false
   if (activeLeftTool.value === id) {
     activeLeftTool.value = null
     return
@@ -2078,13 +2085,21 @@ function selectLeftTool(id: LeftTool) {
   activeLeftTool.value = id
 }
 
+function toggleDesktopSettings() {
+  started.value = true
+  activeLeftTool.value = null
+  desktopSettingsOpen.value = !desktopSettingsOpen.value
+}
+
 function closeLeftSubpanel() {
   activeLeftTool.value = null
+  desktopSettingsOpen.value = false
 }
 
 function handleRightPanelInteract() {
-  if (activeLeftTool.value) {
+  if (activeLeftTool.value || desktopSettingsOpen.value) {
     activeLeftTool.value = null
+    desktopSettingsOpen.value = false
   }
 }
 
@@ -2163,6 +2178,7 @@ function handleFontDragEnd() {
 function collapseToPaper() {
   started.value = false
   activeLeftTool.value = null
+  desktopSettingsOpen.value = false
 }
 
 const hasAnyTextToSave = computed(() =>
@@ -3052,6 +3068,10 @@ function onKeydown(e: KeyboardEvent) {
       closeBrandMenu()
       return
     }
+    if (desktopSettingsOpen.value) {
+      desktopSettingsOpen.value = false
+      return
+    }
     if (started.value) {
       collapseToPaper()
     }
@@ -3107,7 +3127,7 @@ onBeforeUnmount(() => {
     :class="{
       'is-intro': !introDismissed,
       'is-started': started,
-      'is-sub-open': started && !!activeLeftTool,
+      'is-sub-open': started && (!!activeLeftTool || desktopSettingsOpen),
       'is-mobile-right-open': started && mobileRightOpen,
     }"
   >
@@ -3326,58 +3346,146 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 左侧：极简一级工具栏 + 底部独立缩放胶囊 -->
+    <!-- 左侧：电脑端全高悬浮玻璃侧边栏（顶部 Logo 预留，上部三功能带滑块，底部设置与引导不触发滑块） -->
     <aside class="left-rail" :aria-hidden="!started">
       <div class="rail-center">
         <nav class="rail-nav" aria-label="工具栏">
-          <div
-            class="rail-indicator"
-            :class="{ 'is-visible': activeToolIndex >= 0 }"
-            :style="{ transform: `translate3d(0, ${lastToolIndex * 56}px, 0)` }"
-          />
-          <button
-            v-for="tool in leftTools"
-            :key="tool.id"
-            type="button"
-            class="rail-btn"
-            :class="{ 'is-active': activeLeftTool === tool.id }"
-            :data-tour="`desktop-${tool.id}`"
-            @click="selectLeftTool(tool.id)"
-          >
-            <Type v-if="tool.id === 'font'" :size="18" :stroke-width="1.8" />
-            <Droplets v-else-if="tool.id === 'ink'" :size="18" :stroke-width="1.8" />
-            <Download v-else :size="18" :stroke-width="1.8" />
-            <span>{{ tool.label }}</span>
-          </button>
-        </nav>
+          <!-- 顶部 Logo（暂不绑定点击，预留后期适用人群切换） -->
+          <div class="rail-brand" aria-label="长风贴">
+            <div class="rail-logo-box" aria-hidden="true">
+              <svg
+                class="brand-mark"
+                viewBox="0 0 32 32"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <path
+                  d="M16 4.5L23.2 15.8L20.1 23.8H11.9L8.8 15.8L16 4.5Z"
+                  stroke="#1b1b19"
+                  stroke-width="1.6"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M16 4.5V14.6"
+                  stroke="#1b1b19"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                />
+                <circle cx="16" cy="16.4" r="1.7" fill="#c85a4d" />
+                <path
+                  d="M11.6 26.8H20.4"
+                  stroke="#1b1b19"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-opacity="0.75"
+                />
+              </svg>
+            </div>
+          </div>
 
-        <!-- 工具栏正下方独立胶囊区（微微分开）：新手引导入口（导出 2 次 PDF 后收纳至左上角品牌菜单） + 缩放复位 -->
-        <div class="rail-below-stack">
-          <transition name="fade-pill">
+          <div class="rail-divider" aria-hidden="true" />
+
+          <!-- 上部核心功能区：滑块仅在字体 / 描红 / 导出三者之间滑动 -->
+          <div class="rail-tools-group">
+            <div
+              class="rail-indicator"
+              :class="{ 'is-visible': activeToolIndex >= 0 }"
+              :style="{ transform: `translate3d(0, ${lastToolIndex * 54}px, 0)` }"
+            />
             <button
-              v-if="showStandaloneGuideEntry"
+              v-for="tool in leftTools"
+              :key="tool.id"
               type="button"
-              class="rail-guide-pill"
+              class="rail-btn"
+              :class="{ 'is-active': activeLeftTool === tool.id }"
+              :data-tour="`desktop-${tool.id}`"
+              @click="selectLeftTool(tool.id)"
+            >
+              <Type v-if="tool.id === 'font'" :size="18" :stroke-width="1.8" />
+              <Droplets v-else-if="tool.id === 'ink'" :size="18" :stroke-width="1.8" />
+              <Download v-else :size="18" :stroke-width="1.8" />
+              <span>{{ tool.label }}</span>
+            </button>
+          </div>
+
+          <!-- 底部区域：缩放复位（缩放时显现）+ 设置 + 引导（不触发滑块，仅切换页面/弹窗） -->
+          <div class="rail-bottom-group">
+            <transition name="fade-pill">
+              <button
+                v-if="Math.abs(zoom - 1) > 0.01"
+                type="button"
+                class="rail-zoom-pill"
+                title="点击恢复 100%"
+                @click="resetZoom(true)"
+              >
+                {{ Math.round(zoom * 100) }}%
+              </button>
+            </transition>
+
+            <div class="rail-divider" aria-hidden="true" />
+
+            <button
+              type="button"
+              class="rail-utility-btn"
+              :class="{ 'is-open': desktopSettingsOpen }"
+              title="设置与意见反馈"
+              @click="toggleDesktopSettings"
+            >
+              <Settings :size="17" :stroke-width="1.8" />
+              <span>设置</span>
+            </button>
+
+            <button
+              type="button"
+              class="rail-utility-btn"
               title="重新查看新手引导"
               @click="openTourManually"
             >
-              <HelpCircle :size="15" :stroke-width="1.9" />
+              <HelpCircle :size="17" :stroke-width="1.8" />
               <span>引导</span>
             </button>
-          </transition>
+          </div>
+        </nav>
 
-          <transition name="fade-pill">
-            <button
-              v-if="Math.abs(zoom - 1) > 0.01"
-              type="button"
-              class="rail-zoom-pill"
-              title="点击恢复 100%"
-              @click="resetZoom(true)"
+        <!-- 电脑端底部「设置」独立二级面板（含意见反馈，不触发主功能滑块） -->
+        <transition name="pop-left-bottom">
+          <div
+            v-if="started && desktopSettingsOpen"
+            class="left-subpanel is-settings-panel"
+            @click.stop
+          >
+            <div class="subpanel-head">
+              <div class="subpanel-title-wrap">
+                <span>设置</span>
+              </div>
+              <button
+                type="button"
+                class="subpanel-close"
+                aria-label="收起设置"
+                @click="desktopSettingsOpen = false"
+              >
+                <X :size="14" />
+              </button>
+            </div>
+
+            <div class="settings-brand-card">
+              <strong>长风贴</strong>
+              <span>国考标准 25 格 · 1:1 矢量申论字帖</span>
+            </div>
+
+            <a
+              href="https://xhslink.com/o/7Z7XhlXDZ28"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="xhs-feedback-link"
+              @click="desktopSettingsOpen = false"
             >
-              {{ Math.round(zoom * 100) }}%
-            </button>
-          </transition>
-        </div>
+              <span class="xhs-logo-badge" aria-hidden="true">小红书</span>
+              <span class="xhs-feedback-text">意见反馈 · 联系作者</span>
+              <ArrowUpRight :size="14" class="xhs-feedback-arrow" />
+            </a>
+          </div>
+        </transition>
 
         <!-- 左侧统一二级面板：字体 / 描红 / 导出 均在左侧展开 -->
         <transition name="pop-left">
