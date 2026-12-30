@@ -30,6 +30,7 @@ import {
   ChevronDown,
 } from 'lucide-vue-next'
 import {
+  GRID_STROKES,
   GRID_THEMES,
   layoutShenlun,
   layoutShenlunArticle,
@@ -40,6 +41,7 @@ import {
   type ShenlunLayoutResult,
 } from './core/shenlunLayout'
 import {
+  buildCenteredLabelPath,
   buildRightAlignedLabelPath,
   extractCharOutlines,
   FONTS,
@@ -1110,7 +1112,7 @@ const currentPageLabel = computed(() => {
   if (sheet.articlePageCount === 2) {
     return `大作文 · ${start + 1}–${end}`
   }
-  return `长文 · ${start + 1}–${end}`
+  return `长文 · 第 ${sheet.pageInArticle + 1} 页`
 })
 
 const currentText = computed({
@@ -2355,7 +2357,7 @@ async function generatePdfBytes(): Promise<Uint8Array> {
   const { shapes: latestShapes } = await extractCharOutlines(allDocs, currentFont.value)
 
   const pdfPages = await Promise.all(
-    allDocs.map(async (pageDoc) => ({
+    allDocs.map(async (pageDoc, idx) => ({
       doc: pageDoc,
       markerPaths: await Promise.all(
         pageDoc.markers.map(async (m) => ({
@@ -2364,6 +2366,14 @@ async function generatePdfBytes(): Promise<Uint8Array> {
           y: m.y,
         })),
       ),
+      footerPath:
+        allDocs.length > 1
+          ? {
+              path: await buildCenteredLabelPath(`— ${idx + 1} / ${allDocs.length} —`, 3.6),
+              x: SHENLUN.pageW / 2,
+              y: 285.5,
+            }
+          : undefined,
     })),
   )
 
@@ -2515,6 +2525,7 @@ async function renderPageToPngBlob(
   pageDoc: ShenlunLayoutResult,
   latestShapes: Map<string, string>,
   markerPaths: { path: string; x: number; y: number }[],
+  footerPath?: { path: string; x: number; y: number },
 ): Promise<Blob> {
   // 200 DPI A4（1654 × 2339 px）：高清锐利无锯齿，纯白底 PNG 单页体积仅约 180–360 KB
   const widthPx = 1654
@@ -2526,6 +2537,10 @@ async function renderPageToPngBlob(
     .filter((m) => m.path)
     .map((m) => `<path d="${m.path}" transform="translate(${m.x} ${m.y})"/>`)
     .join('')
+
+  const footerSvg = footerPath?.path
+    ? `<path d="${footerPath.path}" transform="translate(${footerPath.x} ${footerPath.y})"/>`
+    : ''
 
   const slotsSvg = pageDoc.slots
     .map((slot) => {
@@ -2542,9 +2557,10 @@ async function renderPageToPngBlob(
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${widthPx}" height="${heightPx}" viewBox="0 0 ${SHENLUN.pageW} ${SHENLUN.pageH}">`,
     `<rect width="${SHENLUN.pageW}" height="${SHENLUN.pageH}" fill="#ffffff"/>`,
-    `<path d="${pageDoc.innerPath}" fill="none" stroke="${theme.color}" stroke-opacity="${theme.innerOpacity}" stroke-width="0.16"/>`,
-    `<path d="${pageDoc.outerPath}" fill="none" stroke="${theme.color}" stroke-opacity="${theme.outerOpacity}" stroke-width="0.24"/>`,
-    `<g fill="${theme.color}" fill-opacity="${theme.markerOpacity}">${markerSvg}</g>`,
+    `<path d="${pageDoc.innerPath}" fill="none" stroke="${theme.color}" stroke-opacity="${theme.innerOpacity}" stroke-width="${GRID_STROKES.inner}"/>`,
+    `<path d="${pageDoc.outerPath}" fill="none" stroke="${theme.color}" stroke-opacity="${theme.outerOpacity}" stroke-width="${GRID_STROKES.outer}"/>`,
+    `<path d="${pageDoc.framePath}" fill="none" stroke="${theme.color}" stroke-opacity="${theme.frameOpacity}" stroke-width="${GRID_STROKES.frame}"/>`,
+    `<g fill="${theme.color}" fill-opacity="${theme.markerOpacity}">${markerSvg}${footerSvg}</g>`,
     `<g fill="${fill}">${slotsSvg}</g>`,
     `</svg>`,
   ].join('')
@@ -2613,7 +2629,12 @@ async function downloadPng() {
             y: m.y,
           })),
         )
-        const blob = await renderPageToPngBlob(pageDoc, latestShapes, markerPaths)
+        const footerPath = {
+          path: await buildCenteredLabelPath(`— ${i + 1} / ${allDocs.length} —`, 3.6),
+          x: SHENLUN.pageW / 2,
+          y: 285.5,
+        }
+        const blob = await renderPageToPngBlob(pageDoc, latestShapes, markerPaths, footerPath)
         const buf = await blob.arrayBuffer()
         entries.push({
           name: `长风贴-第${i + 1}页.png`,
@@ -3391,8 +3412,9 @@ onBeforeUnmount(() => {
             xmlns="http://www.w3.org/2000/svg"
           >
             <rect :width="SHENLUN.pageW" :height="SHENLUN.pageH" fill="#ffffff" />
-            <path :d="underDoc.innerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.innerOpacity" stroke-width="0.16" />
-            <path :d="underDoc.outerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.outerOpacity" stroke-width="0.24" />
+            <path :d="underDoc.innerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.innerOpacity" :stroke-width="GRID_STROKES.inner" />
+            <path :d="underDoc.outerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.outerOpacity" :stroke-width="GRID_STROKES.outer" />
+            <path :d="underDoc.framePath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.frameOpacity" :stroke-width="GRID_STROKES.frame" />
             <g :fill="activeGridTheme.color" :fill-opacity="activeGridTheme.markerOpacity" font-size="2.0" text-anchor="end">
               <text
                 v-for="m in underDoc.markers"
@@ -3422,10 +3444,10 @@ onBeforeUnmount(() => {
               :x="SHENLUN.pageW / 2"
               y="285.5"
               text-anchor="middle"
-              fill="#c85a4d"
-              fill-opacity="0.62"
-              font-size="4.2"
-              letter-spacing="0.6"
+              :fill="activeGridTheme.color"
+              :fill-opacity="activeGridTheme.markerOpacity"
+              font-size="3.6"
+              letter-spacing="0.4"
               font-family="'STKaiti', 'Songti SC', serif"
             >
               — {{ underPageNum }} / {{ totalPages }} —
@@ -3445,8 +3467,9 @@ onBeforeUnmount(() => {
             xmlns="http://www.w3.org/2000/svg"
           >
             <rect :width="SHENLUN.pageW" :height="SHENLUN.pageH" fill="#ffffff" />
-            <path :d="deletingDoc.innerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.innerOpacity" stroke-width="0.16" />
-            <path :d="deletingDoc.outerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.outerOpacity" stroke-width="0.24" />
+            <path :d="deletingDoc.innerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.innerOpacity" :stroke-width="GRID_STROKES.inner" />
+            <path :d="deletingDoc.outerPath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.outerOpacity" :stroke-width="GRID_STROKES.outer" />
+            <path :d="deletingDoc.framePath" fill="none" :stroke="activeGridTheme.color" :stroke-opacity="activeGridTheme.frameOpacity" :stroke-width="GRID_STROKES.frame" />
             <g :fill="activeGridTheme.color" :fill-opacity="activeGridTheme.markerOpacity" font-size="2.0" text-anchor="end">
               <text
                 v-for="m in deletingDoc.markers"
@@ -3475,10 +3498,10 @@ onBeforeUnmount(() => {
               :x="SHENLUN.pageW / 2"
               y="285.5"
               text-anchor="middle"
-              fill="#c85a4d"
-              fill-opacity="0.62"
-              font-size="4.2"
-              letter-spacing="0.6"
+              :fill="activeGridTheme.color"
+              :fill-opacity="activeGridTheme.markerOpacity"
+              font-size="3.6"
+              letter-spacing="0.4"
               font-family="'STKaiti', 'Songti SC', serif"
             >
               — {{ deletingPageNum }} / {{ totalPages + 1 }} —
@@ -3523,7 +3546,7 @@ onBeforeUnmount(() => {
               fill="none"
               :stroke="activeGridTheme.color"
               :stroke-opacity="activeGridTheme.innerOpacity"
-              stroke-width="0.16"
+              :stroke-width="GRID_STROKES.inner"
             />
 
             <!-- 每行外框 -->
@@ -3532,7 +3555,16 @@ onBeforeUnmount(() => {
               fill="none"
               :stroke="activeGridTheme.color"
               :stroke-opacity="activeGridTheme.outerOpacity"
-              stroke-width="0.24"
+              :stroke-width="GRID_STROKES.outer"
+            />
+
+            <!-- 整版加粗外框 -->
+            <path
+              :d="doc.framePath"
+              fill="none"
+              :stroke="activeGridTheme.color"
+              :stroke-opacity="activeGridTheme.frameOpacity"
+              :stroke-width="GRID_STROKES.frame"
             />
 
             <!-- 100字..600字 或 700字..1200字 刻度标尺 -->
@@ -3563,16 +3595,16 @@ onBeforeUnmount(() => {
               />
             </g>
 
-            <!-- 纸内底栏试卷式页码（多页时显现，导出 PDF 不包含） -->
+            <!-- 纸内底栏试卷式页码（多页时显现，预览与导出 PDF/PNG 同源同步） -->
             <text
               v-if="totalPages > 1"
               :x="SHENLUN.pageW / 2"
               y="285.5"
               text-anchor="middle"
-              fill="#c85a4d"
-              fill-opacity="0.62"
-              font-size="4.2"
-              letter-spacing="0.6"
+              :fill="activeGridTheme.color"
+              :fill-opacity="activeGridTheme.markerOpacity"
+              font-size="3.6"
+              letter-spacing="0.4"
               font-family="'STKaiti', 'Songti SC', serif"
             >
               — {{ currentIndex + 1 }} / {{ totalPages }} —

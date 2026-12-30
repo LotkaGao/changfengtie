@@ -57,14 +57,14 @@ test('sample text fits cleanly within single 600-cell page', () => {
   assert.ok(res.usedCells > 400 && res.usedCells <= 600)
 })
 
-test('long article auto-paginates across multiple pages with continuous markers', () => {
+test('long article auto-paginates across multiple pages with markers capped at 1200', () => {
   const text = '申'.repeat(1350)
   const res = layoutShenlunArticle(text)
   assert.equal(res.pages.length, 3)
   assert.equal(res.totalUsedCells, 1350)
   assert.equal(res.pages[0].markers[5].label, '600')
   assert.equal(res.pages[1].markers[5].label, '1200')
-  assert.equal(res.pages[2].markers[5].label, '1800')
+  assert.equal(res.pages[2].markers[5].label, '600')
   assert.equal(res.pages[2].slots.length, 150)
 })
 

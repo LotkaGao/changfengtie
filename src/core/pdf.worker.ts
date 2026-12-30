@@ -12,6 +12,7 @@ import {
   type PDFRef,
 } from 'pdf-lib'
 import {
+  GRID_STROKES,
   GRID_THEMES,
   SHENLUN,
   type GridTheme,
@@ -23,6 +24,7 @@ const MM_TO_PT = 72 / 25.4
 export interface PdfPagePayload {
   doc: ShenlunLayoutResult
   markerPaths: { path: string; x: number; y: number }[]
+  footerPath?: { path: string; x: number; y: number }
 }
 
 export interface PdfExportPayload {
@@ -50,10 +52,14 @@ self.onmessage = async ({ data }: MessageEvent<PdfExportPayload>) => {
 
     const theme = GRID_THEMES[gridTheme] ?? GRID_THEMES.red
     const { r, g, b } = hexToRgb(theme.color)
+    const mixFrame = (c: number) => 1 - (1 - c) * theme.frameOpacity
+    const frameColor = rgb(mixFrame(r), mixFrame(g), mixFrame(b))
     const mixOuter = (c: number) => 1 - (1 - c) * theme.outerOpacity
     const outerColor = rgb(mixOuter(r), mixOuter(g), mixOuter(b))
     const mixInner = (c: number) => 1 - (1 - c) * theme.innerOpacity
     const innerColor = rgb(mixInner(r), mixInner(g), mixInner(b))
+    const mixMarker = (c: number) => 1 - (1 - c) * theme.markerOpacity
+    const markerColor = rgb(mixMarker(r), mixMarker(g), mixMarker(b))
 
     const firstDoc = pages[0]?.doc
     if (!firstDoc) throw new Error('没有可导出的页面')
@@ -66,7 +72,7 @@ self.onmessage = async ({ data }: MessageEvent<PdfExportPayload>) => {
         scale: MM_TO_PT,
         color: undefined,
         borderColor: innerColor,
-        borderWidth: 0.16,
+        borderWidth: GRID_STROKES.inner,
       }),
       ...drawSvgPath(firstDoc.outerPath, {
         x: 0,
@@ -74,7 +80,15 @@ self.onmessage = async ({ data }: MessageEvent<PdfExportPayload>) => {
         scale: MM_TO_PT,
         color: undefined,
         borderColor: outerColor,
-        borderWidth: 0.24,
+        borderWidth: GRID_STROKES.outer,
+      }),
+      ...drawSvgPath(firstDoc.framePath, {
+        x: 0,
+        y: H,
+        scale: MM_TO_PT,
+        color: undefined,
+        borderColor: frameColor,
+        borderWidth: GRID_STROKES.frame,
       }),
     ]
     const gridRef = pdf.context.register(pdf.context.formXObject(gridOps, { BBox: [0, 0, W, H] }))
@@ -88,14 +102,14 @@ self.onmessage = async ({ data }: MessageEvent<PdfExportPayload>) => {
       const page = pdf.addPage([W, H])
       page.pushOperators(drawObject(page.node.newXObject('Grid', gridRef)))
 
-      // Page-specific 100字..600字 / 700字..1200字 markers
+      // Page-specific 100..600 / 700..1200 markers
       for (const marker of item.markerPaths) {
         if (!marker.path) continue
         const ops = drawSvgPath(marker.path, {
           x: 0,
           y: 0,
           scale: MM_TO_PT,
-          color: outerColor,
+          color: markerColor,
           borderColor: undefined,
           borderWidth: 0,
         })
@@ -106,6 +120,27 @@ self.onmessage = async ({ data }: MessageEvent<PdfExportPayload>) => {
           pushGraphicsState(),
           translate(marker.x * MM_TO_PT, H - marker.y * MM_TO_PT),
           drawObject(page.node.newXObject('Mark', ref)),
+          popGraphicsState(),
+        )
+      }
+
+      // Centered footer page number (e.g. — 1 / 3 —) when multi-page
+      if (item.footerPath?.path) {
+        const footerOps = drawSvgPath(item.footerPath.path, {
+          x: 0,
+          y: 0,
+          scale: MM_TO_PT,
+          color: markerColor,
+          borderColor: undefined,
+          borderWidth: 0,
+        })
+        const footerRef = pdf.context.register(
+          pdf.context.formXObject(footerOps, { BBox: [-80, -16, 80, 16] }),
+        )
+        page.pushOperators(
+          pushGraphicsState(),
+          translate(item.footerPath.x * MM_TO_PT, H - item.footerPath.y * MM_TO_PT),
+          drawObject(page.node.newXObject('Footer', footerRef)),
           popGraphicsState(),
         )
       }

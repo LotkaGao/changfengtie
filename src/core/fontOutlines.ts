@@ -578,3 +578,10 @@ export async function buildRightAlignedLabelPath(text: string, fontSize: number)
   const path = font.getPath(text, -width, 0, fontSize)
   return toCubicPathData(path)
 }
+
+export async function buildCenteredLabelPath(text: string, fontSize: number): Promise<string> {
+  const font = await loadFont('wenkai')
+  const width = font.getAdvanceWidth(text, fontSize)
+  const path = font.getPath(text, -width / 2, 0, fontSize)
+  return toCubicPathData(path)
+}

@@ -10,7 +10,13 @@ export const SHENLUN = {
   x0: 10.0,
   y0: 30.0,
   em: 6.8,
-  gridColor: '#c85a4d',
+  gridColor: '#c44536',
+} as const
+
+export const GRID_STROKES = {
+  inner: 0.2,
+  outer: 0.28,
+  frame: 0.78,
 } as const
 
 export type PageMode = 'independent' | 'essay'
@@ -40,6 +46,7 @@ export interface ShenlunLayoutResult {
   startOffset: number
   srcStart?: number
   srcEnd?: number
+  framePath: string
   outerPath: string
   innerPath: string
   markers: CountMarker[]
@@ -49,21 +56,30 @@ export type GridTheme = 'red' | 'mono'
 
 export const GRID_THEMES: Record<
   GridTheme,
-  { name: string; color: string; outerOpacity: number; innerOpacity: number; markerOpacity: number }
+  {
+    name: string
+    color: string
+    frameOpacity: number
+    outerOpacity: number
+    innerOpacity: number
+    markerOpacity: number
+  }
 > = {
   red: {
     name: '朱红',
-    color: '#c85a4d',
-    outerOpacity: 0.72,
-    innerOpacity: 0.45,
-    markerOpacity: 0.78,
+    color: '#c44536',
+    frameOpacity: 0.96,
+    outerOpacity: 0.88,
+    innerOpacity: 0.68,
+    markerOpacity: 0.92,
   },
   mono: {
     name: '黑白',
-    color: '#3f3f46',
-    outerOpacity: 0.86,
-    innerOpacity: 0.58,
-    markerOpacity: 0.85,
+    color: '#27272a',
+    frameOpacity: 0.95,
+    outerOpacity: 0.9,
+    innerOpacity: 0.7,
+    markerOpacity: 0.92,
   },
 }
 
@@ -220,11 +236,16 @@ function pushUnitSlots(
 }
 
 function buildBaseGrid() {
-  const { cols, rows, cell, pitchY, x0, y0 } = SHENLUN
+  const { cols, rows, cell, rowGap, pitchY, x0, y0 } = SHENLUN
   const rowW = cols * cell
   let outerPath = ''
   let innerPath = ''
   const markerPositions: { rowEndCount: number; x: number; y: number }[] = []
+
+  // 外围加粗整版外框：左右与 25 格对齐，上下各留一行距（底部 600 字标尺清晰落在外框内）
+  const frameY = +(y0 - rowGap).toFixed(3)
+  const frameH = +((rows - 1) * pitchY + cell + rowGap * 2).toFixed(3)
+  const framePath = `M${x0} ${frameY}h${rowW}v${frameH}h-${rowW}Z`
 
   for (let r = 0; r < rows; r++) {
     const y = +(y0 + r * pitchY).toFixed(3)
@@ -236,20 +257,23 @@ function buildBaseGrid() {
     if ((r + 1) % 4 === 0) {
       markerPositions.push({
         rowEndCount: (r + 1) * cols,
-        x: +(x0 + rowW).toFixed(3),
-        y: +(y + cell + 1.75).toFixed(3),
+        x: +(x0 + rowW - 0.8).toFixed(3),
+        y: +(y + cell + 1.65).toFixed(3),
       })
     }
   }
 
-  return { outerPath, innerPath, markerPositions }
+  return { framePath, outerPath, innerPath, markerPositions }
 }
 
 const GRID = buildBaseGrid()
 
 export function buildMarkers(startOffset = 0): CountMarker[] {
+  // 申论答题卡单篇标尺上限为 1200 字：1–600 / 700–1200 循环，不再出现 1800、2400 等超大标尺
+  const cycleCap = SHENLUN.capacity * 2
+  const normalized = ((startOffset % cycleCap) + cycleCap) % cycleCap
   return GRID.markerPositions.map((m) => ({
-    label: `${startOffset + m.rowEndCount}`,
+    label: `${normalized + m.rowEndCount}`,
     x: m.x,
     y: m.y,
   }))
@@ -354,6 +378,7 @@ export function layoutShenlun(raw: string, startOffset = 0): ShenlunLayoutResult
     overflowText: overflowLines.join('\n'),
     totalRows: row,
     startOffset,
+    framePath: GRID.framePath,
     outerPath: GRID.outerPath,
     innerPath: GRID.innerPath,
     markers: buildMarkers(startOffset),
@@ -486,7 +511,7 @@ export function layoutShenlunArticle(raw: string, extraBlankPages = 0): ShenlunA
   const pages: ShenlunLayoutResult[] = []
 
   for (let i = 0; i < totalPageCount; i++) {
-    const startOffset = i * capacity
+    const startOffset = (i % 2) * capacity
     const isContent = i < contentPageCount
     const slots = isContent ? pageSlots[i] : []
     const usedCells = isContent ? pageUsed[i] : 0
@@ -501,6 +526,7 @@ export function layoutShenlunArticle(raw: string, extraBlankPages = 0): ShenlunA
       startOffset,
       srcStart: isContent && pageSrcStart[i] >= 0 ? pageSrcStart[i] : undefined,
       srcEnd: isContent && pageSrcEnd[i] >= 0 ? pageSrcEnd[i] : undefined,
+      framePath: GRID.framePath,
       outerPath: GRID.outerPath,
       innerPath: GRID.innerPath,
       markers: buildMarkers(startOffset),
