@@ -97,7 +97,7 @@ self.onmessage = async ({ data }: MessageEvent<PdfExportPayload>) => {
 
     // Shared character XObjects across all pages
     const charRefs = new Map<string, PDFRef>()
-    const charGray = grayscale(1 - Math.min(85, Math.max(15, ink)) / 100)
+    const charGray = grayscale(1 - Math.min(100, Math.max(15, ink)) / 100)
     const boxR = SHENLUN.em * MM_TO_PT
 
     for (const item of pages) {

@@ -157,7 +157,7 @@ function formatKeywordsHeader(raw?: string): string {
     .map((s) => s.trim())
     .filter(Boolean)
   if (!parts.length) return ''
-  return `关键词：${parts.join(' · ')}`
+  return `关键词：${parts.join('·')}`
 }
 
 function loadSavedDraft() {
@@ -190,7 +190,7 @@ function loadSavedDraft() {
         ? (data.currentFont as FontId)
         : 'maoken'
     const validInk =
-      typeof data.ink === 'number' && data.ink >= 15 && data.ink <= 85 ? Math.round(data.ink) : 32
+      typeof data.ink === 'number' && data.ink >= 15 && data.ink <= 100 ? Math.round(data.ink) : 32
     const validTheme: GridTheme = data.gridTheme === 'mono' ? 'mono' : 'red'
     const validIdx =
       typeof data.currentIndex === 'number' && data.currentIndex >= 0 ? Math.floor(data.currentIndex) : 0
@@ -233,7 +233,7 @@ function loadInkDefault(): InkDefaultSetting | null {
     if (
       typeof data?.ink === 'number' &&
       data.ink >= 15 &&
-      data.ink <= 85 &&
+      data.ink <= 100 &&
       (data.gridTheme === 'red' || data.gridTheme === 'mono')
     ) {
       return { ink: Math.round(data.ink), gridTheme: data.gridTheme }
@@ -1273,12 +1273,12 @@ watch(
   { flush: 'sync' },
 )
 
-// 移动端文稿抽屉可拖动高度（占视口百分比）与光标联动聚焦偏移
-const mobileSheetHeightPct = ref(48)
+// 移动端文稿抽屉默认展开至最大高度（78%），纸张保持静止不随输入上下浮动
+const mobileSheetHeightPct = ref(78)
 const isResizingMobileSheet = ref(false)
 const mobileFocusShiftY = ref(0)
 let sheetDragStartY = 0
-let sheetDragStartPct = 48
+let sheetDragStartPct = 78
 
 function handleSheetDragStart(e: TouchEvent) {
   if (e.touches.length !== 1) return
@@ -1300,13 +1300,13 @@ function handleSheetDragEnd() {
 }
 
 function syncMobilePaperFocus() {
+  mobileFocusShiftY.value = 0
   if (
     typeof window === 'undefined' ||
     window.innerWidth > 768 ||
     !mobileRightOpen.value ||
     activeRightTab.value !== 'content'
   ) {
-    mobileFocusShiftY.value = 0
     return
   }
 
@@ -1316,27 +1316,21 @@ function syncMobilePaperFocus() {
   const cursor = (el ? (el.selectionStart ?? 0) : 0) + titlePrefixLen
   const artLayout = articleLayouts.value[artIdx]
   if (!artLayout || artLayout.pages.length === 0) {
-    mobileFocusShiftY.value = 0
     return
   }
 
-  // 根据光标位置自动切到对应页，并计算该光标在纸面纵向的相对位置 (0..1)
+  // 根据光标位置自动切到对应页，纸张本身不上下浮动
   let pageInArt = currentSheet.value.pageInArticle
-  let rowFrac = 0.25
-  let matchedPage = artLayout.pages[pageInArt]
-
   for (let i = 0; i < artLayout.pages.length; i++) {
     const p = artLayout.pages[i]
     const s = p.srcStart ?? 0
     const e = p.srcEnd ?? 0
     if (cursor >= s && (cursor <= e || i === artLayout.pages.length - 1)) {
       pageInArt = i
-      matchedPage = p
       break
     }
   }
 
-  // 如果光标落在了同篇文章的另一页，自动翻到那一页
   if (pageInArt !== currentSheet.value.pageInArticle) {
     let baseIdx = 0
     for (let i = 0; i < artIdx; i++) {
@@ -1344,32 +1338,6 @@ function syncMobilePaperFocus() {
     }
     currentIndex.value = baseIdx + pageInArt
   }
-
-  if (matchedPage && matchedPage.slots.length > 0) {
-    const pStart = matchedPage.srcStart ?? 0
-    const pEnd = Math.max(pStart + 1, matchedPage.srcEnd ?? pStart + 1)
-    const ratio = Math.min(1, Math.max(0, (cursor - pStart) / (pEnd - pStart)))
-    const slotIdx = Math.min(
-      matchedPage.slots.length - 1,
-      Math.floor(ratio * matchedPage.slots.length),
-    )
-    const row = matchedPage.slots[slotIdx]?.row ?? 0
-    rowFrac = (row + 0.5) / SHENLUN.rows
-  }
-
-  // 计算上半屏可视区域中心，并将光标所在纸面行居中对齐到上半屏
-  const vh = window.innerHeight
-  const drawerPx = (vh * mobileSheetHeightPct.value) / 100 + 70
-  const topSafe = 48
-  const visibleBottom = Math.max(topSafe + 120, vh - drawerPx)
-  const visibleCenterY = (topSafe + visibleBottom) / 2
-  const stageCenterY = vh / 2
-  const stackH = stackRef.value?.offsetHeight || Math.min(vh * 0.62, ((window.innerWidth - 88) * 297) / 210)
-  // 纸面正文区约占整张 A4 高度的 10%..92%
-  const paperCursorOffsetFromCenter = (0.1 + rowFrac * 0.82 - 0.5) * stackH
-  const rawShift = visibleCenterY - stageCenterY - paperCursorOffsetFromCenter
-  const maxShift = stackH * 0.58
-  mobileFocusShiftY.value = Math.max(-maxShift, Math.min(maxShift, Math.round(rawShift)))
 }
 
 watch([mobileRightOpen, activeRightTab], ([open, tab]) => {
@@ -2612,7 +2580,7 @@ async function generatePdfBytes(): Promise<Uint8Array> {
       ),
       headerRightPath: sheet.headerKeywordsLabel
         ? {
-            path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.0),
+            path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.6),
             x: SHENLUN.x0 + SHENLUN.cols * SHENLUN.cell,
             y: 23.2,
           }
@@ -2922,7 +2890,7 @@ async function downloadPng() {
       )
       const headerRightPath = sheet.headerKeywordsLabel
         ? {
-            path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.0),
+            path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.6),
             x: SHENLUN.x0 + SHENLUN.cols * SHENLUN.cell,
             y: 23.2,
           }
@@ -2959,7 +2927,7 @@ async function downloadPng() {
         )
         const headerRightPath = sheet.headerKeywordsLabel
           ? {
-              path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.0),
+              path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.6),
               x: SHENLUN.x0 + SHENLUN.cols * SHENLUN.cell,
               y: 23.2,
             }
@@ -3008,7 +2976,7 @@ async function downloadPng() {
         )
         const headerRightPath = sheet.headerKeywordsLabel
           ? {
-              path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.0),
+              path: await buildRightAlignedLabelPath(sheet.headerKeywordsLabel, 4.6),
               x: SHENLUN.x0 + SHENLUN.cols * SHENLUN.cell,
               y: 23.2,
             }
@@ -3640,33 +3608,29 @@ onBeforeUnmount(() => {
                   v-model.number="ink"
                   type="range"
                   min="15"
-                  max="85"
+                  max="100"
                   step="1"
                   class="ink-slider"
                   aria-label="描红深浅"
                 />
                 <div class="ink-scale">
-                  <span>极浅</span>
-                  <span>标准</span>
-                  <span>偏深</span>
+                  <button
+                    v-for="preset in [
+                      { label: '极浅', value: 22 },
+                      { label: '标准', value: 32 },
+                      { label: '偏深', value: 55 },
+                      { label: '全黑', value: 100 },
+                    ]"
+                    :key="preset.value"
+                    type="button"
+                    class="ink-stop-btn"
+                    :class="{ 'is-active': ink === preset.value }"
+                    :title="`${preset.label}（${preset.value}%）`"
+                    @click="ink = preset.value"
+                  >
+                    {{ preset.label }}
+                  </button>
                 </div>
-              </div>
-
-              <div class="preset-row">
-                <button
-                  v-for="preset in [
-                    { label: '极浅 22%', value: 22 },
-                    { label: '标准 32%', value: 32 },
-                    { label: '偏深 50%', value: 50 },
-                  ]"
-                  :key="preset.value"
-                  type="button"
-                  class="preset-btn"
-                  :class="{ 'is-active': ink === preset.value }"
-                  @click="ink = preset.value"
-                >
-                  {{ preset.label }}
-                </button>
               </div>
 
               <div class="subpanel-divider" />
@@ -4098,8 +4062,8 @@ onBeforeUnmount(() => {
               text-anchor="end"
               :fill="activeGridTheme.color"
               :fill-opacity="activeGridTheme.markerOpacity"
-              font-size="4.0"
-              letter-spacing="0.25"
+              font-size="4.6"
+              letter-spacing="0.06"
               font-family="'font-maoken', 'STKaiti', 'Songti SC', serif"
             >
               {{ currentSheet.headerKeywordsLabel }}
@@ -4290,7 +4254,7 @@ onBeforeUnmount(() => {
                 type="text"
                 class="meta-input is-title-input"
                 maxlength="60"
-                placeholder="文章标题（选填，纸面首行自动居中）"
+                placeholder="标题（粘贴正文自动识别，无需手动输入）"
               />
               <div v-if="currentTitle" class="meta-field-actions">
                 <button
@@ -4320,7 +4284,7 @@ onBeforeUnmount(() => {
                 type="text"
                 class="meta-input"
                 maxlength="120"
-                placeholder="右上角关键词（选填，如：县域经济 · 文旅融合）"
+                placeholder="关键词（粘贴正文自动识别，无需手动输入）"
               />
               <div v-if="currentKeywords" class="meta-field-actions">
                 <button
@@ -4340,7 +4304,7 @@ onBeforeUnmount(() => {
             ref="textareaRef"
             v-model="currentText"
             class="content-input"
-            placeholder="落笔成章，在此粘贴或键入你的申论范文、时评金句与规范表述。&#10;&#10;国考标准二十五格，一页六百字，超出自动顺延续页。"
+            placeholder="在此粘贴正文内容"
             spellcheck="false"
             @mousedown="handleTextareaMouseDown"
             @keydown.enter="handleTextareaEnter"
