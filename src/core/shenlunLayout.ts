@@ -98,10 +98,16 @@ const segmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 const closePunct = /^[，。！？；：、）》】」』”’…,.!?;:)]/u
 const openPunct = /^[（《【「『“‘(]/u
 
+interface SubSlotSpec {
+  ch: string
+  relX: number
+  dy?: number
+  scale: number
+}
+
 interface TextUnit {
   ch: string
-  halfLeft?: string
-  halfRight?: string
+  subSlots?: SubSlotSpec[]
   start: number
   end: number
 }
@@ -156,9 +162,11 @@ function pushSqueezedPunctSlots(
 
 // 将一行文本按申论考场占格规范切分：
 // 1) 序号如 "1."、"2." 合占一格
-// 2) 连续 2 位及以上半角数字/字母按 1/4 + 3/4 半格等距排布（如 12345 占 3 格且间距严格 0.5 格）
+// 2) 小数（如 2.3、12.5、0.85）小数点不单独占格，数字仍按每 2 位占 1 格；
+//    百分数（如 8%、100%、12.5%）末位余单数字与 % 合占一格，偶数位数字后 % 占 1 格且不拆行
+// 3) 连续 2 位及以上半角数字/字母按 1/4 + 3/4 半格等距排布（如 12345 占 3 格且间距严格 0.5 格）
 //    孤立的 1 位数字/字母（如“第5届”）仍居中落在 0.5 处
-// 3) 申论双标点合占一格（如 ”，、”。、），、：“、。”、！”、？”）
+// 4) 申论双标点合占一格（如 ”，、”。、），、：“、。”、！”、？”）
 function tokenizeShenlunLine(line: string, basePos = 0): TextUnit[] {
   const segs = Array.from(segmenter.segment(line))
   const units: TextUnit[] = []
@@ -230,7 +238,114 @@ function tokenizeShenlunLine(line: string, basePos = 0): TextUnit[] {
       }
     }
 
-    // 2) 连续半角数字/字母：长度 >= 2 时走 1/4 + 3/4 半格等距排布
+    // 2) 小数与百分数（如 2.3、12.5、8%、100%、12.5%）：小数点不单独占格，末位单数字与 % 合占一格
+    if (/^[0-9]$/.test(ch)) {
+      let j = i
+      let hasDecimal = false
+      while (j < segs.length) {
+        const s = segs[j].segment
+        if (/^[0-9]$/.test(s)) {
+          j++
+        } else if (s === '.' && j + 1 < segs.length && /^[0-9]$/.test(segs[j + 1].segment)) {
+          hasDecimal = true
+          j++
+        } else {
+          break
+        }
+      }
+      const hasPercent = j < segs.length && segs[j].segment === '%'
+      if (hasDecimal || hasPercent) {
+        const items: { ch: string; dotAfter: boolean; start: number; end: number }[] = []
+        let k = i
+        while (k < j) {
+          const dSeg = segs[k]
+          const dStart = basePos + dSeg.index
+          let dEnd = dStart + dSeg.segment.length
+          let dotAfter = false
+          if (k + 1 < j && segs[k + 1].segment === '.') {
+            dotAfter = true
+            dEnd = basePos + segs[k + 1].index + segs[k + 1].segment.length
+            k += 2
+          } else {
+            k++
+          }
+          items.push({ ch: dSeg.segment, dotAfter, start: dStart, end: dEnd })
+        }
+
+        const pctStart = hasPercent ? basePos + segs[j].index : 0
+        const pctEnd = hasPercent ? pctStart + segs[j].segment.length : 0
+        let pctConsumed = false
+
+        for (let r = 0; r < items.length; r += 2) {
+          const left = items[r]
+          const right = r + 1 < items.length ? items[r + 1] : null
+
+          if (right) {
+            const text =
+              left.ch + (left.dotAfter ? '.' : '') + right.ch + (right.dotAfter ? '.' : '')
+            let subSlots: SubSlotSpec[]
+            if (left.dotAfter && right.dotAfter) {
+              subSlots = [
+                { ch: left.ch, relX: 0.2, scale: 0.72 },
+                { ch: '.', relX: 0.44, dy: 0.22, scale: 0.72 },
+                { ch: right.ch, relX: 0.68, scale: 0.72 },
+                { ch: '.', relX: 0.9, dy: 0.22, scale: 0.72 },
+              ]
+            } else if (left.dotAfter) {
+              subSlots = [
+                { ch: left.ch, relX: 0.22, scale: 0.82 },
+                { ch: '.', relX: 0.51, dy: 0.22, scale: 0.82 },
+                { ch: right.ch, relX: 0.78, scale: 0.82 },
+              ]
+            } else if (right.dotAfter) {
+              subSlots = [
+                { ch: left.ch, relX: 0.22, scale: 0.8 },
+                { ch: right.ch, relX: 0.6, scale: 0.8 },
+                { ch: '.', relX: 0.86, dy: 0.22, scale: 0.8 },
+              ]
+            } else {
+              subSlots = [
+                { ch: left.ch, relX: 0.25, scale: 0.86 },
+                { ch: right.ch, relX: 0.75, scale: 0.86 },
+              ]
+            }
+            units.push({
+              ch: text,
+              subSlots,
+              start: left.start,
+              end: right.end,
+            })
+          } else if (hasPercent) {
+            pctConsumed = true
+            units.push({
+              ch: left.ch + '%',
+              subSlots: [
+                { ch: left.ch, relX: 0.24, scale: 0.78 },
+                { ch: '%', relX: 0.71, scale: 0.78 },
+              ],
+              start: left.start,
+              end: pctEnd,
+            })
+          } else {
+            units.push({
+              ch: left.ch,
+              subSlots: [{ ch: left.ch, relX: 0.25, scale: 0.86 }],
+              start: left.start,
+              end: left.end,
+            })
+          }
+        }
+
+        if (hasPercent && !pctConsumed) {
+          units.push({ ch: '%', start: pctStart, end: pctEnd })
+        }
+
+        i = hasPercent ? j + 1 : j
+        continue
+      }
+    }
+
+    // 3) 连续半角数字/字母：长度 >= 2 时走 1/4 + 3/4 半格等距排布
     if (halfGridChar.test(ch)) {
       let runEnd = i + 1
       while (runEnd < segs.length && halfGridChar.test(segs[runEnd].segment)) {
@@ -245,10 +360,13 @@ function tokenizeShenlunLine(line: string, basePos = 0): TextUnit[] {
           const uEnd = rightSeg
             ? basePos + rightSeg.index + rightSeg.segment.length
             : uStart + leftSeg.segment.length
+          const subSlots: SubSlotSpec[] = [{ ch: leftSeg.segment, relX: 0.25, scale: 0.86 }]
+          if (rightSeg) {
+            subSlots.push({ ch: rightSeg.segment, relX: 0.75, scale: 0.86 })
+          }
           units.push({
             ch: rightSeg ? leftSeg.segment + rightSeg.segment : leftSeg.segment,
-            halfLeft: leftSeg.segment,
-            halfRight: rightSeg ? rightSeg.segment : undefined,
+            subSlots,
             start: uStart,
             end: uEnd,
           })
@@ -294,15 +412,16 @@ function pushUnitSlots(
   const { cell, pitchY, x0, y0 } = SHENLUN
   const cy = +(y0 + row * pitchY + cell * 0.5).toFixed(3)
 
-  if (unit.halfLeft) {
-    const leftX = +(x0 + (col + 0.25) * cell - (isSharedLast && unit.halfRight ? 0.3 : 0)).toFixed(3)
-    target.push({ ch: unit.halfLeft, col, row, x: leftX, y: cy, scale: 0.86 })
-    if (unit.halfRight) {
-      const rightX = +(x0 + (col + 0.75) * cell - (isSharedLast ? 0.45 : 0)).toFixed(3)
-      target.push({ ch: unit.halfRight, col, row, x: rightX, y: cy, scale: 0.86 })
-      return 2
+  if (unit.subSlots) {
+    const compress = isSharedLast && unit.subSlots.length >= 2
+    for (const sub of unit.subSlots) {
+      const relX = compress ? sub.relX * 0.76 + 0.04 : sub.relX
+      const scale = compress ? +(sub.scale * 0.86).toFixed(3) : sub.scale
+      const x = +(x0 + (col + relX) * cell).toFixed(3)
+      const y = +(cy + (sub.dy ?? 0)).toFixed(3)
+      target.push({ ch: sub.ch, col, row, x, y, scale })
     }
-    return 1
+    return unit.subSlots.length
   }
 
   if (unit.ch.trim().length === 0) return 0
@@ -393,8 +512,11 @@ export function layoutShenlun(raw: string, startOffset = 0): ShenlunLayoutResult
           // 申论答题卡规则：行首遇到句号/逗号等后标点时，与上一行最后一字合格，不另起一行
           squeezedPunct = units[end].ch
           end++
-        } else if (openPunct.test(units[end - 1].ch) && end - 1 > start) {
-          // 前引号/前括号不留在行末，顺延到下一行行首
+        } else if (
+          (openPunct.test(units[end - 1].ch) || units[end].ch === '%') &&
+          end - 1 > start
+        ) {
+          // 前引号/前括号不留在行末，百分号不单独落在行首，顺延到下一行行首
           end--
         }
       }
@@ -413,8 +535,9 @@ export function layoutShenlun(raw: string, startOffset = 0): ShenlunLayoutResult
         } else {
           paraOverflow += unit.ch
           if (isVisible) {
-            charCount += unit.halfRight ? 2 : 1
-            overflowCount += unit.halfRight ? 2 : 1
+            const count = unit.subSlots ? unit.subSlots.length : 1
+            charCount += count
+            overflowCount += count
           }
         }
       }
@@ -525,7 +648,10 @@ export function layoutShenlunArticle(raw: string, extraBlankPages = 0): ShenlunA
         if (closePunct.test(units[end].ch)) {
           squeezedUnit = units[end]
           end++
-        } else if (openPunct.test(units[end - 1].ch) && end - 1 > start) {
+        } else if (
+          (openPunct.test(units[end - 1].ch) || units[end].ch === '%') &&
+          end - 1 > start
+        ) {
           end--
         }
       }

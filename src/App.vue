@@ -42,6 +42,7 @@ import {
   type PageMode,
   type ShenlunLayoutResult,
 } from './core/shenlunLayout'
+import { buildExportFilenames } from './core/exportNaming'
 import {
   buildCenteredLabelPath,
   buildLeftAlignedLabelPath,
@@ -2748,8 +2749,8 @@ async function downloadPdf() {
   try {
     const bytes = await generatePdfBytes()
     const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' })
-    const filename = `长风贴-${totalPages.value}页-${formatTodayDate()}.pdf`
-    await deliverExportedFile(blob, filename, 'application/pdf', `矢量 PDF（${totalPages.value} 页）`)
+    const names = buildExportFilenames(articles.value, totalPages.value)
+    await deliverExportedFile(blob, names.pdf, 'application/pdf', `矢量 PDF（${totalPages.value} 页）`)
     recordPdfExport()
     trackExportSuccess('pdf', totalPages.value)
   } catch (err) {
@@ -2875,9 +2876,9 @@ async function downloadPng() {
     await Promise.all([loadFont('maoken'), loadFont(currentFont.value)])
     const allDocs = pageDocs.value
     const { shapes: latestShapes } = await extractCharOutlines(allDocs, currentFont.value)
-    const today = formatTodayDate()
 
     const allSheets = flatSheets.value
+    const names = buildExportFilenames(articles.value, allSheets.length)
     if (allSheets.length === 1) {
       const sheet = allSheets[0]
       const pageDoc = sheet.doc
@@ -2910,8 +2911,13 @@ async function downloadPng() {
         headerRightPath,
         footerLeftPath,
       )
-      const filename = `长风贴-${today}.png`
-      await deliverExportedFile(blob, filename, 'image/png', '高清 PNG 图片', '可直接存入相册或发送微信')
+      await deliverExportedFile(
+        blob,
+        names.singlePng,
+        'image/png',
+        '高清 PNG 图片',
+        '可直接存入相册或发送微信',
+      )
     } else if (isMobileShareDevice()) {
       // 手机端多页直接导出为多张 PNG 图片（免解压，可直接批量存入相册或分享）
       const pngFiles: File[] = []
@@ -2952,13 +2958,11 @@ async function downloadPng() {
           headerRightPath,
           footerLeftPath,
         )
-        pngFiles.push(
-          new File([blob], `长风贴-${today}-第${i + 1}页.png`, { type: 'image/png' }),
-        )
+        pngFiles.push(new File([blob], names.pagePng(i), { type: 'image/png' }))
       }
       await deliverExportedFiles(
         pngFiles,
-        `长风贴-${allSheets.length}页-${today}`,
+        names.base,
         `高清 PNG 图片（${allSheets.length} 张）`,
         '可直接批量存入相册或发送微信',
       )
@@ -3003,16 +3007,15 @@ async function downloadPng() {
         )
         const buf = await blob.arrayBuffer()
         entries.push({
-          name: `长风贴-第${i + 1}页.png`,
+          name: names.pagePng(i),
           data: new Uint8Array(buf),
         })
       }
       const zipBytes = buildStoreZip(entries)
       const zipBlob = new Blob([zipBytes.buffer as ArrayBuffer], { type: 'application/zip' })
-      const filename = `长风贴-${allDocs.length}页-${today}.zip`
       await deliverExportedFile(
         zipBlob,
-        filename,
+        names.zip,
         'application/zip',
         `高清 PNG 压缩包（${allDocs.length} 页）`,
       )
